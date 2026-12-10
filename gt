@@ -1,7 +1,7 @@
 	emulate -L zsh
 	local gt_name=$funcstack[1]
 
-	local GT_VERSION="1.0.0"
+	local GT_VERSION="1.0.1"
 	local -i GT_FORMAT=1
 	local nf='' bf='' uf=''
 	if [[ -t 1 && -t 2 && $TERM != dumb ]]; then
@@ -2511,6 +2511,7 @@
 	_gt_record() {
 		setopt local_options local_traps
 		local _GT_RECORDING=1 _GT_STAGE='' ret now cmd="${gt_name} ${(j: :)${(q-)@}}"
+		trap '' PIPE
 		{
 			_GT_WROTE=''
 			"_gt_cmd_$1" "${@:2}"
@@ -2518,7 +2519,7 @@
 		} always {
 			if [ -n "$_GT_WROTE" ]; then
 				trap '' INT TERM HUP QUIT
-				now="$( date '+%Y-%m-%d %H:%M' )"
+				now=${(%):-"%D{%Y-%m-%d %H:%M}"}
 				if [ "$ret" != 0 ] && ! [[ $1 == opener && $# -eq 1 ]]; then
 					if _gt_restore "$_GT_STAGE"; then
 						printf >&2 "${gt_name}: put everything back as it was; nothing was changed.\n"
