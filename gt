@@ -1,0 +1,2921 @@
+	emulate -L zsh
+	local gt_name=$funcstack[1]
+
+	local GT_VERSION="1.0.0"
+	local -i GT_FORMAT=1
+	local nf='' bf='' uf=''
+	if [[ -t 1 && -t 2 && $TERM != dumb ]]; then
+		nf=$'\e[0m' bf=$'\e[1m' uf=$'\e[4m'
+	fi
+
+	local gt_dir="${XDG_DATA_HOME:-$HOME/.local/share}/gt"
+	[ -d "${gt_dir}" ] || { mkdir -p "${gt_dir}" && print -r -- $GT_FORMAT >| "${gt_dir}/.format"; }
+	local gt_state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/gt"
+	local -i GT_UNDO_MAX=50
+
+	local _gt_use_exact_match=false
+
+	local GT_SYN_VAR GT_MAN_VAR
+	local -A GT_HELP
+	local _GT_RES _GT_KP _GT_CONF_FILE _GT_DEFAULT_OPENER _GT_PICKED
+	local _GT_WROTE
+	local _GT_OUT_FD _GT_ERR_FD
+	local -a _GT_FILES _GT_NOTES _GT_ARGS
+	local -a _GT_LIST _GT_PICKS
+	local -a _GT_TARGETS
+	local _GT_BATCH
+	local -a _GT_RM_DIRS
+	local -A _GT_F
+	local -a match mbegin mend BASH_REMATCH
+	local MATCH MBEGIN MEND
+
+	local -a _GT_COMMANDS=( add check edit find help opener redo relocate rm show tree undo )
+
+	_gt_help() {
+		_gt_help_text || return 1
+		if [ -n "$1" ]; then
+			printf '%s' "${GT_HELP[$1]}"
+		else
+			printf '%s' "$GT_MAN_VAR"
+		fi
+	}
+
+	_gt_getopts() {
+		setopt local_options extended_glob
+		local cmd="$1" a err s n w v i j
+		local -a spec
+		local -A opt val long
+		shift
+		while [ "$1" != -- ]; do spec+=( "$1" ); shift; done
+		shift
+		for s in "${spec[@]}"; do
+			n="${${s%%=*}%%[+:]##}"
+			opt[-$n]=1
+			[[ "${s%%=*}" == *: ]] && val[-$n]="${s#*=}"
+			[[ "$n" == -* && -z "${long[${s#*=}]}" ]] && long[${s#*=}]="-$n"
+		done
+		for (( i = 1; i <= $#; i++ )); do
+			a="${argv[i]}"
+			[ "$a" = -- ] && break
+			if [ "$a" = - ]; then
+				argv[i]=$'\x1f-'
+				continue
+			fi
+			w=''
+			if [ -n "${val[$a]}" ]; then
+				w="$a"
+			elif [[ "$a" == -[^-]## ]]; then
+				for (( j = 2; j <= ${#a}; j++ )); do
+					if [ -n "${val[-${a[j]}]}" ]; then
+						(( j == ${#a} )) && w="-${a[j]}"
+						break
+					fi
+					[ -n "${opt[-${a[j]}]}" ] || break
+				done
+			fi
+			[ -n "$w" ] || continue
+			(( i++ ))
+			v="${argv[i]}"
+			if (( i <= $# )) && [ -n "${opt[$v]}" ]; then
+				if [[ "${long[${val[$w]}]}" == --(resource|include|exclude) ]]; then
+					s="for a resource named $v give ./$v"
+				else
+					s="for a value that really is $v give ${long[${val[$w]}]}=$v"
+				fi
+				printf >&2 "${gt_name}%s: %s would take the option %s as its value; put %s before or after %s and its value, or %s; see ${gt_name} help%s.\n" \
+					"${cmd:+ $cmd}" "$w" "$v" "$v" "$w" "$s" "${cmd:+ $cmd}"
+				return 2
+			fi
+		done
+		_GT_ARGS=()
+		while [ $# -gt 0 ]; do
+			a="$1"; shift
+			if [ "$a" = -- ]; then
+				_GT_ARGS+=( -- "$@" )
+				break
+			elif [[ "$a" == --[a-z]##(-[a-z]##)#=* ]] && (( ${spec[(I)${${a%%=*}#-}(|+):*]} )); then
+				_GT_ARGS+=( "${a%%=*}" "${a#*=}" )
+			else
+				_GT_ARGS+=( "$a" )
+			fi
+		done
+		set -- "${_GT_ARGS[@]}"
+		if ! zparseopts -D -E -F -- "${spec[@]}" 2>/dev/null; then
+			err="$( zparseopts -D -E -F -- "${spec[@]}" 2>&1 )"
+			err="${err#*zparseopts:}"
+			err="${${err#<->:}# }"
+			printf >&2 "${gt_name}%s: %s; see ${gt_name} help%s.\n" "${cmd:+ $cmd}" "$err" "${cmd:+ $cmd}"
+			return 2
+		fi
+		a=${argv[(ie)--]}
+		(( a <= $# )) && argv[a]=()
+		_GT_ARGS=( "${(@)argv:/$'\x1f-'/-}" )
+	}
+
+	_gt_check_once() {
+		local a
+		for a in "$@"; do
+			if [ ${#${(P)a}} -gt 2 ]; then
+				printf >&2 "Give ${bf}%s${nf} only once.\n" "${${(P)a}[1]}"
+				return 2
+			fi
+		done
+	}
+
+	_get_shortcut_at_keypath() {
+		unset _GT_RES
+		local mode key keypath keypath_string under_dir shortcut_dir
+		local found_resource_dirs
+		mode="$1"
+		shift
+		keypath_string="${(j: :)@}"
+		keypath=( ${(s:/:)${(j:/:)@}} )
+		under_dir="${gt_dir}"
+		if [ "$mode" = "directory" ] && { [ ${#keypath} -eq 0 ] || (( ${keypath[(Ie).]} || ${keypath[(Ie)..]} )); }; then
+			printf >&2 "The keypath '%s' names no shortcut: give its keys, none of them '.' or '..'.\n" "${keypath_string}"
+			return 1
+		fi
+		for key in "${keypath[@]}"; do
+			if [[ "$key" == *[,/]* ]]; then
+				found_resource_dirs=()
+			elif [ "$_gt_use_exact_match" = "true" ]; then
+				found_resource_dirs=( "${under_dir}"/($key|$key,*|*,$key|*,$key,*)(N/) )
+			else
+				found_resource_dirs=( "${under_dir}"/**/($key|$key,*|*,$key|*,$key,*)(N/) )
+			fi
+			if [ -z "${found_resource_dirs[1]}" ]; then
+				if [ "$mode" = "directory" ]; then printf >&2 "No shortcut matches '%s'.\n" "$keypath_string"; fi
+				return 1
+			fi
+
+			if [ "${#found_resource_dirs[@]}" -gt 1 ]; then
+				printf >&2 "Multiple shortcuts match '%s':\n" "${keypath_string}"
+				for each_found_path in "${found_resource_dirs[@]}"; do
+					_gt_kp "$each_found_path"
+					printf >&2 "  - %s\n" "$_GT_KP"
+				done
+				printf >&2 "Give more keys, or -x for an exact match.\n"
+				return 1
+			fi
+
+			under_dir="${found_resource_dirs[1]}"
+		done
+
+		shortcut_dir="${under_dir}"
+
+		if [ "$mode" = "directory" ]; then
+			_GT_RES="${shortcut_dir%/}"
+			_GT_RES="${_GT_RES%"${_GT_RES##*[![:space:]]}"}"
+			return 0
+		elif [ "$mode" = "subkeys" ]; then
+			local subkeys
+			subkeys=( "${shortcut_dir}"/*(N/:t) )
+			subkeys=( ${(s:,:)${(j:,:)subkeys}} )
+			_GT_RES="${subkeys[*]}"
+			_GT_RES="${_GT_RES%"${_GT_RES##*[![:space:]]}"}"
+			return 0
+		elif [ "$mode" = "nextkeys" ]; then
+			local nextkeys nk_each
+			local -A nk_count
+			if [ "$_gt_use_exact_match" = "true" ]; then
+				nextkeys=( "${shortcut_dir}"/*(N/:t) )
+			else
+				nextkeys=( "${shortcut_dir}"/**/*(N/:t) )
+			fi
+			for nk_each in ${(s:,:)${(j:,:)nextkeys}}; do
+				nk_count[$nk_each]=$(( ${nk_count[$nk_each]:-0} + 1 ))
+			done
+			nextkeys=( ${(ok)nk_count[(R)1]} )
+			_GT_RES="${nextkeys[*]}"
+			return 0
+		elif [ "$mode" = "names" ]; then
+			local -a names_other
+			names_other=( ${(s:,:)shortcut_dir:t} )
+			_GT_RES="${names_other[2,-1]}"
+			return 0
+		fi
+	}
+
+	_gt_parent_dir() {
+		if [ -z "$1" ]; then
+			printf >&2 "Missing ${uf}parent${nf} for ${bf}-u${nf}; ${bf}/${nf} is the top level.\n"
+			return 2
+		fi
+		if [ -z "${1//\//}" ]; then
+			_GT_RES="$gt_dir"
+			return 0
+		fi
+		local -a keys
+		keys=( ${(s:/:)${1//[[:space:]]//}} )
+		_get_shortcut_at_keypath directory "${keys[@]}"
+	}
+
+	_gt_targets() {
+		local line item
+		local -a items words
+		_GT_TARGETS=() _GT_BATCH=''
+		if (( ${argv[(Ie)-]} )); then
+			if [ $# -gt 1 ]; then
+				printf >&2 "${bf}-${nf} reads the keypaths from standard input; give no other ${uf}keypath${nf}.\n"
+				return 2
+			fi
+			_GT_BATCH=1
+			while IFS= read -r line || [ -n "$line" ]; do
+				[ -z "${line//[[:space:]]/}" ] && continue
+				words=( ${=line} )
+				items+=( "${(@s:,:)${(j:/:)words}}" )
+			done
+			items=( "${(@)items:#}" )
+			if [ ${#items} -eq 0 ]; then
+				printf >&2 "No ${uf}keypath${nf} read from standard input.\n"
+				return 2
+			fi
+		else
+			items=( "${(@s:,:)${(j:/:)@}}" )
+			if [[ "$*" == *,* ]]; then
+				items=( "${(@)items:#}" )
+				if [ ${#items} -eq 0 ]; then
+					printf >&2 "No ${uf}keypath${nf} in '%s'.\n" "$*"
+					return 2
+				fi
+				[ ${#items} -eq 1 ] && set -- "${items[1]}"
+			fi
+			[ ${#items} -gt 1 ] && _GT_BATCH=1
+		fi
+		if [ -z "$_GT_BATCH" ]; then
+			_get_shortcut_at_keypath directory "$@" || return $?
+			_GT_TARGETS=( "$_GT_RES" )
+			return 0
+		fi
+		for item in "${items[@]}"; do
+			_get_shortcut_at_keypath directory "$item" || return $?
+			_GT_TARGETS+=( "$_GT_RES" )
+		done
+	}
+
+	_gt_check_overlap() {
+		local i j a b t inner
+		for (( i = 1; i <= ${#_GT_TARGETS}; i++ )); do
+			for (( j = i + 1; j <= ${#_GT_TARGETS}; j++ )); do
+				a="${_GT_TARGETS[i]}" b="${_GT_TARGETS[j]}"
+				if [ "$a" = "$b" ]; then
+					_gt_kp "$a"
+					printf >&2 "%s is given twice; give each shortcut once.\n" "$_GT_KP"
+					return 1
+				fi
+				[ -n "$1" ] || continue
+				[[ "$a" == "$b"/* ]] && { t="$a" a="$b" b="$t"; }
+				if [[ "$b" == "$a"/* ]]; then
+					_gt_kp "$b"
+					inner="$_GT_KP"
+					_gt_kp "$a"
+					printf >&2 "%s is under %s, which this call moves or removes with it; give only one of them.\n" "$inner" "$_GT_KP"
+					return 1
+				fi
+			done
+		done
+	}
+
+	_gt_kp() {
+		local rel="${${1%/}#${gt_dir}}"
+		rel="${rel#/}"
+		_GT_KP="${(j:/:)${(@)${(s:/:)rel}%%,*}}"
+	}
+
+	_gt_check_key() {
+		if [ -z "$1" ] || [[ "$1" == *,* ]]; then
+			printf >&2 "The key '%s' can't be empty or contain ',': commas separate a shortcut's names.\n" "$1"
+			return 2
+		elif [[ "$1" == *[[:space:]]* ]]; then
+			printf >&2 "The key '%s' can't contain spaces: spaces separate the keys of a keypath.\n" "$1"
+			return 2
+		elif [[ "$1" == */* || "$1" == . || "$1" == .. ]]; then
+			printf >&2 "The key '%s' can't contain '/' or be '.' or '..'.\n" "$1"
+			return 2
+		fi
+	}
+
+	_gt_check_name() {
+		_gt_check_key "$1" || return $?
+		if [[ "$1" == -* ]]; then
+			printf >&2 "The key '%s' can't start with '-', which starts an option.\n" "$1"
+			return 2
+		elif [[ "$1" == .* ]]; then
+			printf >&2 "The key '%s' can't start with '.', which hides it.\n" "$1"
+			return 2
+		elif (( ${_GT_COMMANDS[(Ie)$1]} )); then
+			printf >&2 "The key '%s' is a ${gt_name} command word (%s); choose another.\n" "$1" "${(j:, :)_GT_COMMANDS}"
+			return 2
+		fi
+	}
+
+	_gt_has_name() {
+		local -a names
+		names=( ${(Ls:,:)1:t} )
+		(( ${names[(Ie)${(L)2}]} ))
+	}
+
+	_gt_name_taken() {
+		local parent="$1" skip="$2" sib n
+		shift 2
+		for sib in "$parent"/*(N/); do
+			[ "$sib" = "$skip" ] && continue
+			for n in "$@"; do
+				if _gt_has_name "$sib" "$n"; then
+					_GT_RES="$sib"
+					return 0
+				fi
+			done
+		done
+		return 1
+	}
+
+	_gt_read_fields() {
+		local line k
+		_GT_F=()
+		[ -f "$1/.gt" ] || return 1
+		while IFS= read -r line || [ -n "$line" ]; do
+			[[ "$line" == ?*=* ]] || continue
+			k="${line%%=*}"
+			if [[ "$k" == (resource|literal) && -n "${_GT_F[$k]}" ]]; then
+				_GT_F[$k]+=$'\n'"${line#*=}"
+			else
+				_GT_F[$k]="${line#*=}"
+			fi
+		done < "$1/.gt"
+		return 0
+	}
+
+	_gt_save_fields() {
+		local k v line
+		local -a out fields=( resource literal opener description opens )
+		for k in "${fields[@]}"; do
+			if [[ "$k" == (resource|literal) ]]; then
+				for v in ${(f)_GT_F[$k]}; do
+					out+=( "$k=$v" )
+				done
+			elif [ -n "${_GT_F[$k]}" ]; then
+				out+=( "$k=${_GT_F[$k]}" )
+			fi
+		done
+		if [ -f "$1/.gt" ]; then
+			while IFS= read -r line || [ -n "$line" ]; do
+				[[ "$line" == ?*=* ]] && ! (( ${fields[(Ie)${line%%=*}]} )) && out+=( "$line" )
+			done < "$1/.gt"
+		fi
+		_gt_save "$1/.gt" "${out[@]}"
+	}
+
+	_gt_opener_arg() {
+		_GT_RES=''
+		[ -z "$1" ] && return 0
+		_gt_check_shortcut_opener "$1" || return $?
+		_GT_RES="$1"
+	}
+
+	_gt_opens_label() {
+		_GT_RES="${(j:,:)${(s: :)1}}"
+	}
+
+	_gt_home_short() {
+		if [ "$1" = "$HOME" ]; then
+			_GT_RES='~'
+		elif [[ "$1" == "$HOME"/* ]]; then
+			_GT_RES="~${1#"$HOME"}"
+		else
+			_GT_RES="$1"
+		fi
+	}
+
+	_gt_resource_label() {
+		if [ -n "$2" ]; then
+			_GT_RES="$2 (literal)"
+			return 0
+		elif [ -z "$1" ]; then
+			_GT_RES="(none)"
+			return 0
+		fi
+		_gt_home_short "$1"
+		if _gt_is_relative "$1"; then _GT_RES+=" (relative)"; fi
+	}
+	_gt_resource_labels() {
+		local r
+		local -a l
+		if [ -n "$2" ]; then
+			for r in ${(f)2}; do
+				_gt_resource_label '' "$r"
+				l+=( "$_GT_RES" )
+			done
+		else
+			for r in ${(f)1}; do
+				_gt_resource_label "$r" ''
+				l+=( "$_GT_RES" )
+			done
+		fi
+		_GT_LIST=( "${l[@]}" )
+	}
+	_gt_opener_field() {
+		if [ -n "$1" ]; then
+			_GT_RES="$1"
+			return 0
+		fi
+		_gt_auto_pick "$2" "$3"
+		case "$_GT_RES" in
+			'') _GT_RES="$_GT_PICKED (auto)" ;;
+			none) _GT_RES="(none)" ;;
+			relative) _GT_RES="${bf}picked when opened${nf}" ;;
+			missing) _GT_RES="(auto: resource missing)" ;;
+			no-scheme) _GT_RES="(auto: no scheme)" ;;
+			differ) _GT_RES="(auto: resources differ)" ;;
+		esac
+	}
+	_gt_desc_label() {
+		_GT_RES="${1:-(none)}"
+	}
+
+	_gt_field() {
+		printf '  %-13s%s\n' "$1" "$2"
+	}
+
+	_gt_resource_fields() {
+		local label=resource r
+		_gt_resource_labels "$1" "$2"
+		[ ${#_GT_LIST} -gt 0 ] || _GT_LIST=( "(none)" )
+		for r in "${_GT_LIST[@]}"; do
+			_gt_field "$label" "$r"
+			label=''
+		done
+	}
+
+	_gt_print_fields() {
+		local d="${1%/}" brief="$2"
+		local -a names
+		_gt_read_fields "$d"
+		names=( ${(s:,:)d:t} )
+		names[1]=()
+		_gt_resource_fields "${_GT_F[resource]}" "${_GT_F[literal]}"
+		_gt_opener_field "${_GT_F[opener]}" "${_GT_F[resource]}" "${_GT_F[literal]}"
+		_gt_field opener "$_GT_RES"
+		_gt_desc_label "${_GT_F[description]}"
+		if [ -z "$brief" ] || [ -n "${_GT_F[description]}" ]; then
+			_gt_field description "$_GT_RES"
+		fi
+		_gt_opens_label "${_GT_F[opens]}"
+		if [ -z "$brief" ] || [ -n "$_GT_RES" ]; then
+			_gt_field opens "${_GT_RES:-(itself)}"
+		fi
+		if [ -z "$brief" ] || [ ${#names} -gt 0 ]; then
+			_gt_field 'other names' "${${(j:, :)names}:-(none)}"
+		fi
+	}
+
+	_gt_save() {
+		local f="${1:A}"
+		local tmp="$f.tmp.$$"
+		shift
+		if [ -e "$f" ] && ! [ -w "$f" ]; then
+			return 1
+		fi
+		_gt_wrote || return 1
+		if { [ -e "$f" ] && ! /bin/cp -p "$f" "$tmp" 2>/dev/null; } \
+			|| ! { { { (( $# == 0 )) || printf '%s\n' "$@"; } >| "$tmp" } 2>/dev/null && /bin/mv -f "$tmp" "$f" 2>/dev/null; }; then
+			/bin/rm -f "$tmp"
+			return 1
+		fi
+	}
+
+	_gt_cmd_add() {
+		local -a o_h o_x o_R o_L o_i o_u o_d o_o o_O
+		_gt_getopts add h=o_h -help=o_h x=o_x -exact=o_x R=o_R -relative=o_R L=o_L -literal=o_L \
+			i+:=o_i -include+:=o_i u+:=o_u -under+:=o_u d+:=o_d -description+:=o_d \
+			o+:=o_o -opener+:=o_o O+:=o_O -opens+:=o_O -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help add; return $?; fi
+		_gt_check_once o_u o_d o_o o_O || return $?
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		set -- "${_GT_ARGS[@]}"
+		if [ $# -eq 0 ]; then
+			printf >&2 "Missing ${uf}key${nf}.\n"
+			return 2
+		elif [ $# -gt 2 ]; then
+			printf >&2 "Too many arguments: ${bf}${gt_name} add${nf} takes a ${uf}key${nf} and a ${uf}resource${nf} (more with ${bf}-i${nf}); quote a value with spaces (-d 'my notes').\n"
+			return 2
+		fi
+		local key="$1" named=''
+		if [ $# -eq 1 ] && [[ "$1" == */* || "$1" == . || "$1" == .. ]]; then
+			named=1
+		else
+			shift
+			_gt_check_name "$key" || return $?
+		fi
+		local -a i_vals
+		local i
+		for (( i = 2; i <= ${#o_i}; i += 2 )); do i_vals+=( "${o_i[i]}" ); done
+		if (( ${i_vals[(Ie)]} )); then
+			printf >&2 "${bf}-i${nf} takes one ${uf}resource${nf}; give one.\n"
+			return 2
+		fi
+		if [ ${#i_vals} -gt 0 ] && [ -z "$1" ]; then
+			printf >&2 "${bf}-i${nf} adds a ${uf}resource${nf} after the first; give that one first: ${gt_name} add ${uf}key${nf} ${uf}resource${nf} -i ${uf}resource${nf}.\n"
+			return 2
+		fi
+		set -- "$@" "${i_vals[@]}"
+
+		local resource='' literal=''
+		local parent_dir="${gt_dir}"
+		local description="${o_d[2]}"
+		local opening_method_code=''
+		local opens=''
+
+		if [ ${#o_u} -gt 0 ]; then
+			_gt_parent_dir "${o_u[2]}" || return $?
+			parent_dir="$_GT_RES"
+		fi
+		if [ ${#o_O} -gt 0 ]; then
+			_gt_parse_opens "${o_O[2]}" || return $?
+			opens="$_GT_RES"
+		fi
+
+		_gt_read_resources "${#o_R}" "${#o_L}" "$@" || return $?
+		_gt_check_distinct "${_GT_LIST[@]}" || return $?
+		if [ ${#o_L} -gt 0 ]; then
+			literal="${(F)_GT_LIST}"
+		else
+			resource="${(F)_GT_LIST}"
+		fi
+		if [ -n "$named" ]; then
+			_gt_named_key "$key" "${_GT_LIST[1]}" "${#o_R}" "${#o_L}" || return $?
+			key="$_GT_RES"
+		fi
+
+		if [ ${#o_o} -gt 0 ]; then
+			_gt_opener_arg "${o_o[2]}" || return $?
+			opening_method_code="$_GT_RES"
+		fi
+		_gt_opener_check "$resource" "$literal" "$opening_method_code" || return $?
+
+		local shortcut_dir="${parent_dir}/${key}"
+		if _gt_name_taken "$parent_dir" '' "$key"; then
+			_gt_kp "$shortcut_dir"
+			printf >&2 "%s already exists.\n" "$_GT_KP"
+			return 1
+		fi
+		local shortcut_file_absolute_path="${shortcut_dir}/.gt"
+		_GT_F=( resource "$resource" literal "$literal" opener "$opening_method_code" \
+			description "$description" opens "$opens" )
+		_gt_wrote || return 1
+		if ! mkdir "$shortcut_dir" 2>/dev/null || ! _gt_save_fields "$shortcut_dir"; then
+			/bin/rmdir "$shortcut_dir" 2>/dev/null
+			printf >&2 "Could not save the shortcut file '%s'; nothing was added.\n" "$shortcut_file_absolute_path"
+			return 1
+		fi
+		_gt_print_notes
+		_gt_kp "$shortcut_dir"
+		printf >&2 'added %s\n' "$_GT_KP"
+		_gt_print_fields "$shortcut_dir" brief >&2
+		return 0
+	}
+
+	_gt_named_key() {
+		local typed="$1" saved="$2" n r=''
+		if [ "$4" -gt 0 ] || { [ "$3" -eq 0 ] && [[ "$saved" != /* ]]; }; then
+			printf >&2 "Give a ${uf}key${nf} for '%s': only a path names its shortcut (${gt_name} add ${uf}key${nf} ${uf}resource${nf}).\n" "$typed"
+			return 2
+		fi
+		if [ "$3" -gt 0 ]; then saved="$typed" r=' -R'; fi
+		while [[ "$saved" == ?*/ ]]; do saved="${saved%/}"; done
+		n="${saved:t}"
+		if [ -z "$n" ]; then
+			printf >&2 "'%s' has no name to give the shortcut; give a ${uf}key${nf}: ${gt_name} add ${uf}key${nf} %s%s\n" "$typed" "${(q-)typed}" "$r"
+			return 2
+		elif ! _gt_check_name "$n" 2>/dev/null; then
+			printf >&2 "'%s' can't be a key (${bf}${gt_name} help${nf} says which can); give a ${uf}key${nf}: ${gt_name} add ${uf}key${nf} %s%s\n" "$n" "${(q-)typed}" "$r"
+			return 2
+		fi
+		_GT_RES="$n"
+	}
+
+	_gt_cmd_edit() {
+		local -a o_h o_x o_k o_a o_A o_r o_i o_e o_R o_L o_u o_d o_o o_O
+		_gt_getopts edit h=o_h -help=o_h x=o_x -exact=o_x k+:=o_k -key+:=o_k \
+			a+:=o_a -add-name+:=o_a A+:=o_A -remove-name+:=o_A r+:=o_r -resource+:=o_r \
+			i+:=o_i -include+:=o_i e+:=o_e -exclude+:=o_e \
+			R=o_R -relative=o_R L=o_L -literal=o_L u+:=o_u -under+:=o_u d+:=o_d -description+:=o_d \
+			o+:=o_o -opener+:=o_o O+:=o_O -opens+:=o_O -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help edit; return $?; fi
+		_gt_check_once o_k o_a o_A o_u o_d o_o o_O || return $?
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		if [ ${#_GT_ARGS} -eq 0 ]; then
+			printf >&2 "Missing ${uf}keypath${nf} for ${bf}${gt_name} edit${nf}.\n"
+			return 2
+		fi
+		if [ $(( ${#o_k} + ${#o_a} + ${#o_A} + ${#o_r} + ${#o_i} + ${#o_e} + ${#o_R} + ${#o_L} + ${#o_u} + ${#o_d} + ${#o_o} + ${#o_O} )) -eq 0 ]; then
+			printf >&2 "Missing editing option; see ${bf}${gt_name} help edit${nf}.\n"
+			return 2
+		fi
+		local -a r_vals i_vals e_vals
+		local i
+		for (( i = 2; i <= ${#o_r}; i += 2 )); do r_vals+=( "${o_r[i]}" ); done
+		for (( i = 2; i <= ${#o_i}; i += 2 )); do i_vals+=( "${o_i[i]}" ); done
+		for (( i = 2; i <= ${#o_e}; i += 2 )); do e_vals+=( "${o_e[i]}" ); done
+		if [ ${#o_R} -gt 0 ] && [ -z "${(j::)r_vals}" ]; then
+			printf >&2 "${bf}-R${nf} marks the resource given with ${bf}-r${nf} as relative: ${gt_name} edit ${uf}keypath${nf} -r ${uf}path${nf} -R.\n"
+			return 2
+		fi
+		if [ ${#o_L} -gt 0 ] && [ -z "${(j::)r_vals}" ]; then
+			printf >&2 "${bf}-L${nf} marks the resource given with ${bf}-r${nf} as literal: ${gt_name} edit ${uf}keypath${nf} -r ${uf}resource${nf} -L.\n"
+			return 2
+		fi
+		if [ ${#r_vals} -gt 1 ] && (( ${r_vals[(Ie)]} )); then
+			printf >&2 "${bf}-r${nf} '' clears the resources; give it alone.\n"
+			return 2
+		fi
+		if [ ${#r_vals} -gt 0 ] && [ $(( ${#i_vals} + ${#e_vals} )) -gt 0 ]; then
+			printf >&2 "${bf}-r${nf} gives every resource; ${bf}-i${nf} and ${bf}-e${nf} add to or take from the ones there.\n"
+			return 2
+		fi
+		if (( ${i_vals[(Ie)]} || ${e_vals[(Ie)]} )); then
+			printf >&2 "${bf}-i${nf} and ${bf}-e${nf} each take one ${uf}resource${nf}; give one.\n"
+			return 2
+		fi
+
+		local u_dir=''
+		_gt_targets "${_GT_ARGS[@]}" || return $?
+		if [ -z "$_GT_BATCH" ]; then
+			_gt_edit_one "${_GT_TARGETS[1]}"
+			return $?
+		fi
+		if [ $(( ${#o_k} + ${#o_a} + ${#o_A} + ${#o_r} + ${#o_i} + ${#o_e} )) -gt 0 ]; then
+			printf >&2 "${bf}-k${nf}, ${bf}-a${nf}, ${bf}-A${nf}, ${bf}-r${nf}, ${bf}-i${nf} and ${bf}-e${nf} change one shortcut at a time; several take ${bf}-u${nf}, ${bf}-d${nf}, ${bf}-o${nf} and ${bf}-O${nf} ''.\n"
+			return 2
+		fi
+		if [ ${#o_O} -gt 0 ]; then
+			_gt_parse_opens "${o_O[2]}" || return $?
+			if [ -n "$_GT_RES" ]; then
+				printf >&2 "Several shortcuts can only have their ${uf}opens${nf} cleared (${bf}-O${nf} ''); give a list to one at a time.\n"
+				return 2
+			fi
+		fi
+		_gt_check_overlap ${o_u:+nested} || return $?
+		local t n first
+		if [ ${#o_u} -gt 0 ]; then
+			_gt_parent_dir "${o_u[2]}" || return $?
+			u_dir="$_GT_RES"
+			local -A seen
+			for t in "${_GT_TARGETS[@]}"; do
+				for n in ${(Ls:,:)t:t}; do
+					if [ -n "${seen[$n]}" ]; then
+						_gt_kp "${seen[$n]}"
+						first="$_GT_KP"
+						_gt_kp "$t"
+						printf >&2 "%s and %s can't both move under one parent: they share the name %s.\n" "$first" "$_GT_KP" "$n"
+						return 1
+					fi
+					seen[$n]="$t"
+				done
+			done
+		fi
+		for t in "${_GT_TARGETS[@]}"; do
+			_gt_edit_one "$t" check || return $?
+		done
+		_GT_NOTES=()
+		for t in "${_GT_TARGETS[@]}"; do
+			_gt_edit_one "$t" || return $?
+		done
+		return 0
+	}
+
+	_gt_edit_one() {
+		local ste_folder="$1" check="$2"
+
+		local prev_parent_dir prev_key prev_resource prev_literal prev_opening_method_code prev_description prev_opens
+		prev_parent_dir="${ste_folder:h}"
+		local prev_dirname="${ste_folder:t}"
+		prev_key="${prev_dirname%%,*}"
+		_gt_read_fields "$ste_folder"
+		prev_resource="${_GT_F[resource]}"
+		prev_literal="${_GT_F[literal]}"
+		prev_opening_method_code="${_GT_F[opener]}"
+		prev_description="${_GT_F[description]}"
+		prev_opens="${_GT_F[opens]}"
+
+		local new_parent_dir new_key new_resource new_literal new_opening_method_code new_description new_opens
+		new_parent_dir="$prev_parent_dir"
+		new_key="$prev_key"
+		new_resource="$prev_resource"
+		new_literal="$prev_literal"
+		new_opening_method_code="$prev_opening_method_code"
+		new_description="$prev_description"
+		new_opens="$prev_opens"
+
+		if [ ${#o_k} -gt 0 ]; then
+			_gt_check_name "${o_k[2]}" || return $?
+			new_key="${o_k[2]}"
+		fi
+		if [ ${#o_a} -gt 0 ]; then
+			_gt_check_name "${o_a[2]}" || return $?
+		fi
+		if [ ${#r_vals} -gt 0 ]; then
+			_gt_read_resources "${#o_R}" "${#o_L}" "${r_vals[@]}" || return $?
+			_gt_check_distinct "${_GT_LIST[@]}" || return $?
+			new_resource='' new_literal=''
+			if [ ${#o_L} -gt 0 ]; then
+				new_literal="${(F)_GT_LIST}"
+			else
+				new_resource="${(F)_GT_LIST}"
+			fi
+		elif [ $(( ${#e_vals} + ${#i_vals} )) -gt 0 ]; then
+			_gt_include_exclude "$ste_folder" "$prev_resource" "$prev_literal" || return $?
+			if [ -n "$prev_literal" ]; then
+				new_literal="${(F)_GT_LIST}"
+			else
+				new_resource="${(F)_GT_LIST}"
+			fi
+		fi
+		if [ -n "$u_dir" ]; then
+			new_parent_dir="$u_dir"
+		elif [ ${#o_u} -gt 0 ]; then
+			_gt_parent_dir "${o_u[2]}" || return $?
+			new_parent_dir="$_GT_RES"
+		fi
+		if [ ${#o_u} -gt 0 ]; then
+			if [ "$new_parent_dir" = "$ste_folder" ] || [ "${new_parent_dir#${ste_folder}/}" != "${new_parent_dir}" ]; then
+				_gt_kp "$ste_folder"
+				printf >&2 "Can't move %s under itself or its own shortcuts.\n" "$_GT_KP"
+				return 1
+			fi
+		fi
+		if [ ${#o_d} -gt 0 ]; then
+			new_description="${o_d[2]}"
+		fi
+		if [ ${#o_o} -gt 0 ]; then
+			_gt_opener_arg "${o_o[2]}" || return $?
+			new_opening_method_code="$_GT_RES"
+		fi
+		if [ ${#o_O} -gt 0 ]; then
+			_gt_parse_opens "${o_O[2]}" || return $?
+			new_opens="$_GT_RES"
+		fi
+		if [ "$new_resource" != "$prev_resource" ] || [ "$new_literal" != "$prev_literal" ] \
+			|| [ "$new_opening_method_code" != "$prev_opening_method_code" ]; then
+			_gt_opener_check "$new_resource" "$new_literal" "$new_opening_method_code" || return $?
+		fi
+
+		local -a new_names
+		local a_name="${o_a[2]}" A_name="${o_A[2]}"
+		new_names=( ${(s:,:)prev_dirname} )
+		_gt_kp "$ste_folder"
+		if [ ${#o_A} -gt 0 ]; then
+			if [ "$A_name" = "$prev_key" ]; then
+				printf >&2 "'%s' is the main key of %s; rename it with ${bf}-k${nf}.\n" "$A_name" "$_GT_KP"
+				return 1
+			elif ! (( ${new_names[(Ie)$A_name]} )); then
+				printf >&2 "'%s' is not a name of %s.\n" "$A_name" "$_GT_KP"
+				return 1
+			fi
+			new_names[${new_names[(Ie)$A_name]}]=()
+		fi
+		if [ ${#o_a} -gt 0 ]; then
+			if (( ${new_names[(Ie)$a_name]} )); then
+				printf >&2 "'%s' is already a name of %s.\n" "$a_name" "$_GT_KP"
+				return 1
+			fi
+			new_names+=( "$a_name" )
+		fi
+		local swapped=false
+		if [ "$new_key" != "$prev_key" ] && (( ${new_names[(Ie)$new_key]} )); then
+			new_names[${new_names[(Ie)$new_key]}]="$prev_key"
+			swapped=true
+		fi
+		new_names[1]="$new_key"
+		local new_dirname="${(j:,:)new_names}"
+		if { [ "$new_parent_dir" != "$prev_parent_dir" ] || [ "$new_dirname" != "$prev_dirname" ]; } \
+			&& _gt_name_taken "$new_parent_dir" "$ste_folder" "${new_names[@]}"; then
+			local taken_kp="$_GT_KP"
+			_gt_kp "$_GT_RES"
+			printf >&2 "%s can't take that name or place: %s already has one of its names (%s).\n" \
+				"$taken_kp" "$_GT_KP" "${_GT_RES:t}"
+			return 1
+		fi
+
+		if [ -n "$check" ]; then
+			return 0
+		fi
+
+		_gt_kp "$ste_folder"
+		local prev_keypath_display="$_GT_KP"
+		_gt_kp "${new_parent_dir}/${new_key}"
+		local new_keypath_display="$_GT_KP"
+
+		if [ "$new_parent_dir" != "$prev_parent_dir" ]; then
+			_gt_wrote || return 1
+			/bin/mv "$ste_folder" "$new_parent_dir" || return 1
+			ste_folder="${new_parent_dir}/${prev_dirname}"
+		fi
+		if [ "$new_dirname" != "$prev_dirname" ]; then
+			_gt_wrote || return 1
+			/bin/mv "$ste_folder" "${new_parent_dir}/${new_dirname}" || return 1
+		fi
+		local new_ste_file="${new_parent_dir}/${new_dirname}/.gt"
+		if [ "$new_resource" != "$prev_resource" ] \
+			|| [ "$new_literal" != "$prev_literal" ] \
+			|| [ "$new_opening_method_code" != "$prev_opening_method_code" ] \
+			|| [ "$new_description" != "$prev_description" ] \
+			|| [ "$new_opens" != "$prev_opens" ]; then
+			_GT_F=( resource "$new_resource" literal "$new_literal" opener "$new_opening_method_code" \
+				description "$new_description" opens "$new_opens" )
+			if ! _gt_save_fields "${new_ste_file:h}"; then
+				printf >&2 "Could not save the shortcut file '%s'; its fields are unchanged.\n" "$new_ste_file"
+				return 1
+			fi
+		fi
+		_gt_print_notes
+
+		local -a fields
+		local prev_label
+		if [ "$new_resource" != "$prev_resource" ] || [ "$new_literal" != "$prev_literal" ]; then
+			local -a prev_rs new_rs
+			local r label=resource
+			_gt_resource_labels "$prev_resource" "$prev_literal"
+			prev_rs=( "${_GT_LIST[@]}" )
+			_gt_resource_labels "$new_resource" "$new_literal"
+			new_rs=( "${_GT_LIST[@]}" )
+			if [ ${#prev_rs} -le 1 ] && [ ${#new_rs} -le 1 ]; then
+				fields+=( resource "${prev_rs[1]:-(none)} → ${new_rs[1]:-(none)}" )
+			else
+				local -a gone added kept_prev kept_new
+				gone=( ${prev_rs:|new_rs} ) added=( ${new_rs:|prev_rs} )
+				kept_prev=( ${prev_rs:*new_rs} ) kept_new=( ${new_rs:*prev_rs} )
+				if [ "${(pj:\n:)kept_prev}" != "${(pj:\n:)kept_new}" ]; then
+					gone=( "${prev_rs[@]}" ) added=( "${new_rs[@]}" )
+				fi
+				for r in "${gone[@]}"; do
+					fields+=( "$label" "- $r" )
+					label=''
+				done
+				for r in "${added[@]}"; do
+					fields+=( "$label" "+ $r" )
+					label=''
+				done
+			fi
+		fi
+		if [ "$new_opening_method_code" != "$prev_opening_method_code" ] \
+			|| [ "$new_resource" != "$prev_resource" ] || [ "$new_literal" != "$prev_literal" ]; then
+			_gt_opener_field "$prev_opening_method_code" "$prev_resource" "$prev_literal"
+			prev_label="$_GT_RES"
+			_gt_opener_field "$new_opening_method_code" "$new_resource" "$new_literal"
+			if [ "$prev_label" != "$_GT_RES" ]; then
+				fields+=( opener "$prev_label → $_GT_RES" )
+			fi
+		fi
+		if [ "$new_description" != "$prev_description" ]; then
+			_gt_desc_label "$prev_description"
+			prev_label="$_GT_RES"
+			_gt_desc_label "$new_description"
+			fields+=( description "$prev_label → $_GT_RES" )
+		fi
+		if [ "$new_opens" != "$prev_opens" ]; then
+			_gt_opens_label "$prev_opens"
+			prev_label="${_GT_RES:-(itself)}"
+			_gt_opens_label "$new_opens"
+			fields+=( opens "$prev_label → ${_GT_RES:-(itself)}" )
+		fi
+		local -a prev_others new_others
+		prev_others=( ${(s:,:)prev_dirname} )
+		prev_others[1]=()
+		new_others=( "${(@)new_names[2,-1]}" )
+		if [ "${(j:,:)prev_others}" != "${(j:,:)new_others}" ]; then
+			fields+=( 'other names' "${${(j:, :)prev_others}:-(none)} → ${${(j:, :)new_others}:-(none)}" )
+		fi
+		if [ "$new_parent_dir" != "$prev_parent_dir" ]; then
+			printf >&2 'moved %s → %s\n' "$prev_keypath_display" "$new_keypath_display"
+		elif [ "$new_key" != "$prev_key" ]; then
+			printf >&2 'renamed %s → %s\n' "$prev_keypath_display" "$new_keypath_display"
+		elif [ ${#fields} -gt 0 ]; then
+			printf >&2 'edited %s\n' "$new_keypath_display"
+		fi
+		local i
+		for (( i = 1; i < ${#fields}; i += 2 )); do
+			_gt_field "${fields[i]}" "${fields[i+1]}" >&2
+		done
+		return 0
+	}
+
+	_gt_include_exclude() {
+		local dir="$1" kind=path v j=0 k
+		local -a items notes adds
+		if [ -n "$3" ]; then
+			kind=literal
+			items=( ${(f)3} )
+		else
+			items=( ${(f)2} )
+			_gt_is_relative "${items[1]}" && kind=relative
+		fi
+		_gt_kp "$dir"
+		notes=( "${_GT_NOTES[@]}" )
+		for v in "${e_vals[@]}"; do
+			_gt_read_term "$kind" "$v" || return $?
+			j=${items[(Ie)$_GT_RES]}
+			if (( j == 0 )) && [ "$kind" != literal ]; then
+				for (( k = 1; k <= ${#items}; k++ )); do
+					_gt_resource_is "${items[k]}" "$_GT_RES" && { j=$k; break; }
+				done
+			fi
+			if (( j == 0 )); then
+				printf >&2 "'%s' is not a resource of %s.\n" "$v" "$_GT_KP"
+				return 1
+			fi
+			items[j]=()
+		done
+		_GT_NOTES=( "${notes[@]}" )
+		for v in "${i_vals[@]}"; do
+			_gt_read_term "$kind" "$v" || return $?
+			adds+=( "$_GT_RES" )
+		done
+		_gt_check_distinct "${adds[@]}" || return $?
+		for v in "${adds[@]}"; do
+			j=${items[(Ie)$v]}
+			if (( j == 0 )) && [ "$kind" != literal ]; then
+				for (( k = 1; k <= ${#items}; k++ )); do
+					_gt_resource_is "${items[k]}" "$v" && { j=$k; break; }
+				done
+			fi
+			if (( j )); then
+				_gt_home_short "$v"
+				printf >&2 "%s is already a resource of %s.\n" "$_GT_RES" "$_GT_KP"
+				return 1
+			fi
+		done
+		_GT_LIST=( "${items[@]}" "${adds[@]}" )
+	}
+
+	_gt_read_term() {
+		case "$1" in
+			literal) _GT_RES="$2" ;;
+			relative) _gt_relative_resource "$2" || return $? ;;
+			*) _gt_resolve_resource "$2" ;;
+		esac
+	}
+
+	_gt_cmd_show() {
+		local -a o_h o_x
+		_gt_getopts show h=o_h -help=o_h x=o_x -exact=o_x -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help show; return $?; fi
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		if [ ${#_GT_ARGS} -eq 0 ]; then
+			printf >&2 "Missing ${uf}keypath${nf} to show.\n"
+			return 2
+		fi
+		_gt_targets "${_GT_ARGS[@]}" || return $?
+		local t sep=''
+		for t in "${_GT_TARGETS[@]}"; do
+			if ! [ -f "$t/.gt" ]; then
+				_gt_kp "$t"
+				printf >&2 "%s has no .gt file.\n" "$_GT_KP"
+				return 1
+			fi
+		done
+		for t in "${_GT_TARGETS[@]}"; do
+			[ -n "$sep" ] && print
+			sep=1
+			_gt_kp "$t"
+			print -r -- "$_GT_KP"
+			_gt_print_fields "$t"
+		done
+		return 0
+	}
+
+	_gt_removable() {
+		local d="${1%/}" e
+		_GT_RES="$d"
+		if [[ "$d" != "${gt_dir}"/?* || "/${d#${gt_dir}/}/" == */(|.|..)/* ]] \
+			|| [ -L "$d" ] || ! [ -d "$d" ] || [ -L "$d/.gt" ] || ! [ -f "$d/.gt" ]; then
+			return 1
+		fi
+		for e in "$d"/*(DN); do
+			[ "$e" = "$d/.gt" ] && continue
+			[ "${e:t}" = .DS_Store ] && [ -f "$e" ] && ! [ -L "$e" ] && continue
+			if [ -L "$e" ] || ! [ -d "$e" ] || [[ "${e:t}" == .* ]]; then
+				_GT_RES="$e"
+				return 1
+			fi
+		done
+		return 0
+	}
+
+	_gt_cmd_rm() {
+		local -a o_h o_x o_r
+		_gt_getopts rm h=o_h -help=o_h x=o_x -exact=o_x r=o_r -recursive=o_r -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help rm; return $?; fi
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		if [ ${#_GT_ARGS} -eq 0 ]; then
+			printf >&2 "Missing ${uf}keypath${nf} to remove.\n"
+			return 2
+		fi
+
+		local deletion_mode='hoist' t sep=''
+		[ ${#o_r} -gt 0 ] && deletion_mode='recursive'
+		local answer_in=/dev/stdin
+		if (( ${_GT_ARGS[(Ie)-]} )); then
+			if ! { { : } < /dev/tty } 2>/dev/null; then
+				printf >&2 "${bf}${gt_name} rm -${nf} reads its y from the terminal, and there is none; give the keypaths as arguments (print y | ${gt_name} rm a,b).\n"
+				return 1
+			fi
+			answer_in=/dev/tty
+		fi
+		_gt_targets "${_GT_ARGS[@]}" || return $?
+		_gt_check_overlap nested || return $?
+		local -A landing
+		for t in "${_GT_TARGETS[@]}"; do
+			_gt_rm_check "$t" || return $?
+		done
+
+		for t in "${_GT_TARGETS[@]}"; do
+			[ -n "$sep" ] && print >&2
+			sep=1
+			_gt_rm_preview "$t"
+		done
+		local answer
+		if ! read -r "answer?Remove? (y/n) " < "$answer_in" || [ "$answer" != y ]; then
+			printf >&2 'Nothing removed.\n'
+			return 1
+		fi
+
+		for t in "${_GT_TARGETS[@]}"; do
+			_gt_rm_apply "$t" || return $?
+		done
+		return 0
+	}
+
+	_gt_rm_dirs() {
+		if [ $deletion_mode = 'hoist' ]; then
+			_GT_RM_DIRS=( "$1" )
+		else
+			_GT_RM_DIRS=( "$1"/**/(N/) )
+			_GT_RM_DIRS=( "${(@)_GT_RM_DIRS%/}" )
+		fi
+	}
+
+	_gt_rm_check() {
+		local dir_to_delete="$1" each_child_dir n parent_dir parent_name
+		_gt_kp "$dir_to_delete"
+		local shortcut_display="$_GT_KP"
+		_gt_rm_dirs "$dir_to_delete"
+		for each_child_dir in "${_GT_RM_DIRS[@]}"; do
+			if ! _gt_removable "$each_child_dir"; then
+				printf >&2 "Cannot remove %s: '%s' is not part of a shortcut. Nothing removed.\n" \
+					"${bf}${shortcut_display}${nf}" "$_GT_RES"
+				return 1
+			fi
+		done
+		[ $deletion_mode = 'hoist' ] || return 0
+		parent_dir="${dir_to_delete:h}"
+		parent_name=''
+		if [ "${parent_dir}" != "${gt_dir}" ]; then
+			_gt_kp "$parent_dir"
+			parent_name="$_GT_KP/"
+		fi
+		for each_child_dir in "${dir_to_delete}"/*(N/); do
+			if [ -e "${parent_dir}/${each_child_dir:t}" ] \
+				|| _gt_name_taken "$parent_dir" "$dir_to_delete" ${(s:,:)each_child_dir:t}; then
+				printf >&2 "Cannot hoist %s: %s already exists. Nothing removed.\n" \
+					"${bf}${shortcut_display}/${${each_child_dir:t}%%,*}${nf}" \
+					"${bf}${parent_name}${${each_child_dir:t}%%,*}${nf}"
+				return 1
+			fi
+			for n in ${(Ls:,:)each_child_dir:t}; do
+				if [ -n "${landing[$parent_dir/$n]}" ]; then
+					printf >&2 "Cannot hoist %s: %s would move up onto the same name. Nothing removed.\n" \
+						"${bf}${shortcut_display}/${${each_child_dir:t}%%,*}${nf}" \
+						"${bf}${landing[$parent_dir/$n]}${nf}"
+					return 1
+				fi
+			done
+			for n in ${(Ls:,:)each_child_dir:t}; do
+				landing[$parent_dir/$n]="${shortcut_display}/${${each_child_dir:t}%%,*}"
+			done
+		done
+		return 0
+	}
+
+	_gt_rm_preview() {
+		local dir_to_delete="$1" each_child_dir parent_name='' label
+		_gt_kp "$dir_to_delete"
+		local shortcut_display="$_GT_KP"
+		print -r -- "$shortcut_display" >&2
+		_gt_print_fields "$dir_to_delete" brief >&2
+		if [ $deletion_mode = 'hoist' ]; then
+			if [ "${dir_to_delete:h}" != "${gt_dir}" ]; then
+				_gt_kp "${dir_to_delete:h}"
+				parent_name="$_GT_KP/"
+			fi
+			label=moves
+			for each_child_dir in "${dir_to_delete}"/*(N/); do
+				_gt_field "$label" "${shortcut_display}/${${each_child_dir:t}%%,*} → ${parent_name}${${each_child_dir:t}%%,*}" >&2
+				label=''
+			done
+		else
+			_gt_rm_dirs "$dir_to_delete"
+			label=removes
+			for each_child_dir in ${(o)_GT_RM_DIRS}; do
+				[ "$each_child_dir" = "${dir_to_delete%/}" ] && continue
+				_gt_kp "$each_child_dir"
+				_gt_field "$label" "$_GT_KP" >&2
+				label=''
+			done
+		fi
+	}
+
+	_gt_rm_apply() {
+		local dir_to_delete="$1" each_child_dir parent_name
+		local parent_dir="${dir_to_delete:h}"
+		_gt_kp "$dir_to_delete"
+		local shortcut_display="$_GT_KP"
+		local -a moved
+		_gt_wrote || return 1
+		if [ $deletion_mode = 'hoist' ]; then
+			for each_child_dir in "${dir_to_delete}"/*(N/); do
+				/bin/mv "$each_child_dir" "$parent_dir" || return 1
+				moved+=( "${${each_child_dir:t}%%,*}" )
+			done
+			/bin/rm -f "${dir_to_delete}/.gt" "$dir_to_delete/.DS_Store" || return 1
+			/bin/rmdir "$dir_to_delete" || return 1
+		else
+			_gt_rm_dirs "$dir_to_delete"
+			for each_child_dir in ${(f)"$( printf '%s\n' "${_GT_RM_DIRS[@]}" | awk '{ print length($0), $0 }' | sort -n -r | cut -d' ' -f2- )"}; do
+				/bin/rm -f "${each_child_dir%/}/.gt" "${each_child_dir%/}/.DS_Store" || return 1
+				/bin/rmdir "$each_child_dir" || return 1
+			done
+			local n=$(( ${#_GT_RM_DIRS} - 1 ))
+			if [ $n -gt 0 ]; then
+				printf >&2 'removed %s  (and %d under it)\n' "$shortcut_display" $n
+			else
+				printf >&2 'removed %s\n' "$shortcut_display"
+			fi
+			return 0
+		fi
+		if [ ${#moved} -gt 0 ]; then
+			parent_name=''
+			if [ "${parent_dir}" != "${gt_dir}" ]; then
+				_gt_kp "$parent_dir"
+				parent_name="$_GT_KP"
+			fi
+			printf >&2 'removed %s  (%s → %s)\n' "$shortcut_display" "${(j:, :)moved}" "${parent_name:-top level}"
+		else
+			printf >&2 'removed %s\n' "$shortcut_display"
+		fi
+		return 0
+	}
+
+	_gt_tree_format_line() {
+		local label="$1" desc="$2"
+		local pre_spacer_len=${#label}
+		local prefix_with_spacer
+		if [ $(( pre_spacer_len + 1 )) -gt $desc_start_col ]; then
+			prefix_with_spacer="${label} "
+		else
+			prefix_with_spacer="${label}$( printf "%$(( desc_start_col - pre_spacer_len ))s" )"
+		fi
+		local full_line="${prefix_with_spacer}${desc}"
+		local full_line_len=${#full_line}
+		local this_line="${full_line:0:${full_width}}"
+		local this_line_len=${#this_line}
+		local this_line_first_char=$(( full_width ))
+		if [ "${this_line_len}" -lt "${full_line_len}" ]; then
+			printf '%s%s%s%s\n' "${prefix_with_spacer}" "${bf}" "${this_line:${desc_start_col}}" "${nf}"
+			while [ $this_line_first_char -lt "${full_line_len}" ] && (( desc_rest_col > 0 )); do
+				printf "%${desc_start_col}s"
+				printf '%s%s%s\n' "${bf}" "${full_line:${this_line_first_char}:${desc_rest_col}}" "${nf}"
+				(( this_line_first_char += desc_rest_col ))
+			done
+		else
+			printf '%s%s%s%s\n' "${prefix_with_spacer}" "${bf}" "${desc}" "${nf}"
+		fi
+	}
+
+	_gt_tree_label() {
+		_GT_RES="${1%%,*}"
+		if [[ "$1" == *,* ]]; then
+			_GT_RES+=" (${${1#*,}//,/, })"
+		fi
+		if [ -n "$3" ]; then
+			_GT_RES+=" [literal]"
+		elif _gt_is_relative "${2%%$'\n'*}"; then
+			_GT_RES+=" [relative]"
+		fi
+	}
+
+	_gt_traverse() {
+		local directory="$1"
+		local prefix="$2"
+
+		local children child_prefix pointer idx=0
+		local child desc_itself
+		children=( "${directory}"/*(N/) )
+		local child_count=${#children[@]}
+
+		for child in "${children[@]}"; do
+			child_prefix="│   "
+			pointer="├── "
+
+			if [ $idx -eq $(( child_count - 1 )) ]; then
+				pointer="└── "
+				child_prefix="    "
+			fi
+
+			_gt_read_fields "$child"
+			desc_itself="${_GT_F[description]}"
+
+			_gt_tree_label "${child##*/}" "${_GT_F[resource]}" "${_GT_F[literal]}"
+			_gt_tree_format_line "${prefix}${pointer}${_GT_RES}" "$desc_itself"
+
+			_gt_traverse "$child" "${prefix}${child_prefix}"
+			(( idx++ ))
+		done
+	}
+
+	_gt_cmd_tree() {
+		local -a o_h o_x
+		_gt_getopts tree h=o_h -help=o_h x=o_x -exact=o_x -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help tree; return $?; fi
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		local traversal_root="$gt_dir"
+		if [ -n "${${(j::)_GT_ARGS}//\//}" ]; then
+			_get_shortcut_at_keypath directory "${_GT_ARGS[@]}"
+			local exit_code=$?
+			if [ $exit_code -ne 0 ]; then
+				return $exit_code
+			fi
+			traversal_root="$_GT_RES"
+		fi
+
+		local full_width=$(( COLUMNS > 0 ? COLUMNS : 80 ))
+		local desc_start_col=$(( full_width / 3 ))
+		local desc_rest_col=$(( full_width - desc_start_col ))
+
+		if [ "$traversal_root" = "$gt_dir" ]; then
+			printf "root\n"
+		else
+			local root_label="${traversal_root##*/}"
+			_gt_read_fields "$traversal_root"
+			_gt_tree_label "$root_label" "${_GT_F[resource]}" "${_GT_F[literal]}"
+			_gt_tree_format_line "$_GT_RES" "${_GT_F[description]}"
+		fi
+
+		_gt_traverse "$traversal_root" ""
+		return 0
+	}
+
+	_gt_cmd_check() {
+		local -a o_h o_x
+		_gt_getopts check h=o_h -help=o_h x=o_x -exact=o_x -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help check; return $?; fi
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		local -a dirs
+		if [ -n "${${(j::)_GT_ARGS}//\//}" ]; then
+			_get_shortcut_at_keypath directory "${_GT_ARGS[@]}" || return $?
+			dirs=( "$_GT_RES"/**/(N/) )
+			dirs=( "${(@)dirs%/}" )
+		else
+			dirs=( "$gt_dir"/**/*(N/) )
+		fi
+
+		typeset -A _GT_OPENERS _GT_EXT_DEFAULTS _GT_SCHEME_DEFAULTS _GT_TERMINAL_OPENERS
+		_gt_load_openers
+
+		local dir code k res label count=0
+		local -a keys problems found
+		for dir in "${dirs[@]}"; do
+			problems=()
+			if ! _gt_read_fields "$dir"; then
+				problems+=( "no .gt file" )
+			else
+				for res in ${(f)_GT_F[resource]}; do
+					if [[ "$res" == /* ]] && ! [ -e "$res" ]; then
+						problems+=( "resource not found: $res" )
+					fi
+				done
+				code="${_GT_F[opener]}"
+				if [ -n "$code" ] && [ -z "${_GT_OPENERS[$code]+x}" ]; then
+					problems+=( "unknown opener code '$code'" )
+				fi
+				keys=( ${(s: :)_GT_F[opens]} )
+				_gt_opens_label "${_GT_F[opens]}"
+				label="$_GT_RES"
+				for k in "${(@u)keys}"; do
+					[ "$k" = . ] && continue
+					_gt_child_named "$dir" "$k" \
+						|| problems+=( "no child named '$k' (opens: $label)" )
+				done
+			fi
+			[ ${#problems} -eq 0 ] && continue
+			(( count++ ))
+			_gt_kp "$dir"
+			print -r -- "$_GT_KP"
+			printf '  %s\n' "${problems[@]}"
+		done
+
+		if [ $count -eq 0 ]; then
+			print "No broken shortcuts."
+		else
+			local s=''; [ $count -gt 1 ] && s='s'
+			printf "%d broken shortcut%s.\n" $count "$s"
+		fi
+	}
+
+	_gt_cmd_find() {
+		local -a o_h o_R o_L
+		_gt_getopts find h=o_h -help=o_h R=o_R -relative=o_R L=o_L -literal=o_L -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help find; return $?; fi
+		if [ ${#_GT_ARGS} -eq 0 ] || [ -z "${_GT_ARGS[1]}" ]; then
+			printf >&2 "Missing ${uf}resource${nf} to find.\n"
+			return 2
+		elif [ ${#_GT_ARGS} -gt 1 ]; then
+			printf >&2 "Too many arguments: ${bf}${gt_name} find${nf} takes one ${uf}resource${nf}; quote one with spaces.\n"
+			return 2
+		fi
+		local field=resource
+		if [ ${#o_L} -gt 0 ]; then
+			_gt_literal_arg "${_GT_ARGS[1]}" "${#o_R}" || return $?
+			_GT_RES="${_GT_ARGS[1]}"
+			field=literal
+		elif [ ${#o_R} -gt 0 ]; then
+			_gt_relative_resource "${_GT_ARGS[1]}" || return $?
+		else
+			_gt_resolve_resource "${_GT_ARGS[1]}"
+		fi
+		local want="$_GT_RES" dir res count=0
+		for dir in "$gt_dir"/**/*(N/); do
+			_gt_read_fields "$dir" || continue
+			for res in ${(f)_GT_F[$field]}; do
+				if [ "$field" = literal ]; then
+					[ "$res" = "$want" ] || continue
+				else
+					_gt_resource_is "$res" "$want" || continue
+				fi
+				_gt_kp "$dir"
+				print -r -- "$_GT_KP"
+				(( count++ ))
+				break
+			done
+		done
+		if [ $count -eq 0 ] && [ "$field" = literal ]; then
+			printf >&2 "No shortcut has the literal %s.\n" "$want"
+			return 1
+		elif [ $count -eq 0 ]; then
+			_gt_home_short "$want"
+			printf >&2 "No shortcut has the resource %s.\n" "$_GT_RES"
+			return 1
+		fi
+		return 0
+	}
+
+	_gt_cmd_relocate() {
+		local -a o_h
+		_gt_getopts relocate h=o_h -help=o_h -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help relocate; return $?; fi
+		if [ ${#_GT_ARGS} -ne 2 ] || [ -z "${_GT_ARGS[1]}" ] || [ -z "${_GT_ARGS[2]}" ]; then
+			printf >&2 "${bf}${gt_name} relocate${nf} takes two resources, ${uf}old${nf} and ${uf}new${nf}; quote one with spaces.\n"
+			return 2
+		fi
+		local old new kind=path
+		_GT_NOTES=()
+		_gt_resolve_resource "${_GT_ARGS[1]}"
+		old="$_GT_RES"
+		_gt_resolve_resource "${_GT_ARGS[2]}"
+		new="$_GT_RES"
+		if [[ "$old" != /* || "$new" != /* ]]; then
+			if [[ "$old" == /* || "$new" == /* ]]; then
+				local url="${_GT_ARGS[1]}" hint=''
+				[[ "$old" == /* ]] && url="${_GT_ARGS[2]}"
+				[[ "$url" =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]] || hint="; for a path, give ./$url"
+				printf >&2 "'%s' reads as %s and '%s' as %s: ${bf}${gt_name} relocate${nf} can't move a path to a URL or the reverse%s.\n" \
+					"${_GT_ARGS[1]}" "$old" "${_GT_ARGS[2]}" "$new" "$hint"
+				return 2
+			fi
+			kind=url
+		fi
+		if [ "$old" = "$new" ]; then
+			_gt_home_short "$old"
+			printf >&2 "%s is both ${uf}old${nf} and ${uf}new${nf}; nothing to relocate.\n" "$_GT_RES"
+			return 1
+		fi
+
+		local dir from answer r label matched changed same=0
+		local -a dirs tos rs
+		for dir in "$gt_dir"/**/*(N/); do
+			_gt_read_fields "$dir" || continue
+			matched='' changed='' rs=()
+			for r in ${(f)_GT_F[resource]}; do
+				if _gt_relocated_$kind "$r" "$old" "$new"; then
+					matched=1
+					[ "$_GT_RES" = "$r" ] || changed=1
+					rs+=( "$_GT_RES" )
+				else
+					rs+=( "$r" )
+				fi
+			done
+			[ -n "$matched" ] || continue
+			if [ -z "$changed" ]; then
+				(( same++ ))
+				continue
+			fi
+			dirs+=( "$dir" ) tos+=( "${(F)rs}" )
+		done
+		if [ ${#dirs} -eq 0 ]; then
+			_gt_home_short "$old"
+			if [ $same -gt 0 ]; then
+				printf >&2 "Every shortcut under %s already has its resource under ${uf}new${nf}; nothing to relocate.\n" "$_GT_RES"
+			else
+				printf >&2 "No shortcut has the resource %s or one under it.\n" "$_GT_RES"
+			fi
+			return 1
+		fi
+
+		_gt_print_notes
+		local i j
+		local -a froms
+		for (( i = 1; i <= ${#dirs}; i++ )); do
+			_gt_read_fields "${dirs[i]}"
+			froms=( ${(f)_GT_F[resource]} ) rs=( ${(f)tos[i]} )
+			_gt_kp "${dirs[i]}"
+			print -r -- "$_GT_KP" >&2
+			label=resource
+			for (( j = 1; j <= ${#froms}; j++ )); do
+				[ "${froms[j]}" = "${rs[j]}" ] && continue
+				_gt_home_short "${froms[j]}"
+				from="$_GT_RES"
+				_gt_home_short "${rs[j]}"
+				_gt_field "$label" "$from → $_GT_RES" >&2
+				label=''
+			done
+		done
+		if ! read -r "answer?Relocate? (y/n) " || [ "$answer" != y ]; then
+			printf >&2 'Nothing changed.\n'
+			return 1
+		fi
+		for (( i = 1; i <= ${#dirs}; i++ )); do
+			_gt_read_fields "${dirs[i]}"
+			_GT_F[resource]="${(F)${(@u)${(@f)tos[i]}}}"
+			if ! _gt_save_fields "${dirs[i]}"; then
+				printf >&2 "Could not save the shortcut file '%s'.\n" "${dirs[i]}/.gt"
+				return 1
+			fi
+			_gt_kp "${dirs[i]}"
+			printf >&2 'relocated %s\n' "$_GT_KP"
+		done
+		return 0
+	}
+
+	_gt_relocated_path() {
+		local res="$1" old="$2" rest
+		[[ "$res" == /* ]] || return 1
+		if [ "$res" != "$old" ] && [[ "$res" != "${old%/}"/* ]]; then
+			res="${${res:h:A}%/}/${res:t}" old="${old:A}"
+			[ "$res" = "$old" ] || [[ "$res" == "${old%/}"/* ]] || return 1
+		fi
+		rest="${res#"${old%/}"}"
+		_GT_RES="${3%/}$rest"
+		[ -n "$_GT_RES" ] || _GT_RES=/
+	}
+
+	_gt_relocated_url() {
+		setopt local_options no_bash_rematch
+		local res="$1" old="$2" new="$3" head tail c port=''
+		[[ "$res" =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]] || return 1
+		[[ "$old" == *[^/]/ ]] && old="${old%/}"
+		[[ "$new" == *[^/]/ ]] && new="${new%/}"
+		if [[ "$old" =~ '^([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)(.*)$' ]]; then
+			head="${match[1]}${match[2]}" tail="${match[3]}"
+			if [[ -z "$tail" && "${match[2]}" != *:* ]] \
+				&& [[ "$new" =~ '^[A-Za-z][A-Za-z0-9+.-]*://[^/?#:]*$' ]]; then
+				port=1
+			fi
+		else
+			head="${old%%:*}:" tail="${old#*:}"
+		fi
+		[ "${(L)res[1,${#head}]}" = "${(L)head}" ] || return 1
+		[ "${res[${#head}+1,${#old}]}" = "$tail" ] || return 1
+		c="${res[${#old}+1]}"
+		[[ -z "$c" || "$c" == [/?#] || ( -n "$port" && "$c" == : ) ]] || return 1
+		_GT_RES="$new${res[${#old}+1,-1]}"
+	}
+
+	_gt_get_files_starting_at_folder() {
+		local this_folder_abs="$1"
+		if ! _gt_read_fields "$this_folder_abs"; then
+			printf >&2 "shortcut file '%s' not found\n" "$this_folder_abs/.gt"
+			return 1
+		fi
+
+		local -a opens
+		opens=( ${(s: :)_GT_F[opens]} )
+		[ ${#opens} -gt 0 ] || opens=( . )
+		local each_key
+		for each_key in "${opens[@]}"; do
+			if [ "$each_key" = . ]; then
+				_GT_FILES+=( "$this_folder_abs" )
+				continue
+			fi
+			if ! _gt_child_named "$this_folder_abs" "$each_key"; then
+				_gt_kp "$this_folder_abs"
+				printf >&2 "The key '%s' does not exist under the shortcut '%s'\n" \
+					"$each_key" "$_GT_KP"
+				return 1
+			fi
+			_gt_get_files_starting_at_folder "$_GT_RES" || return $?
+		done
+	}
+
+	_gt_child_named() {
+		local -a m
+		if ! [[ "$2" == *[,/]* || "$2" == . || "$2" == .. ]]; then
+			m=( "$1"/($2|$2,*|*,$2|*,$2,*)(N/) )
+		fi
+		[ ${#m} -eq 1 ] || return 1
+		_GT_RES="${m[1]}"
+	}
+
+	_gt_load_openers() {
+		typeset -A _GT_CONF_OPENERS _GT_CONF_EXT _GT_CONF_SCHEME
+		local _GT_CONF_TERMINAL="" _GT_CONF_HAS_TERMINAL=false
+		local -a _GT_CONF_DROPPED _GT_CONF_KEPT
+		_gt_read_config
+		_gt_merge_config
+	}
+
+	_gt_builtin_openers() {
+		_GT_OPENERS=(
+			open      "open \$@"
+			vim       "vim -p \$@"
+			cd        "cd \$@"
+			cd-multi  "open -a Finder \$@"
+			cdl       "cd \$@ && ls -lh"
+			cdl-multi "DISABLED"
+		)
+		_GT_EXT_DEFAULTS=(
+			csv vim
+			txt open
+			md  open
+		)
+		_GT_SCHEME_DEFAULTS=(
+			http  open
+			https open
+		)
+		_GT_TERMINAL_OPENERS=(
+			vim  1
+			nvim 1
+		)
+	}
+
+	_GT_CONF_FILE=""
+	_gt_read_config() {
+		setopt local_options no_bash_rematch
+		_GT_CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/gt/openers.conf"
+		[ -f "$_GT_CONF_FILE" ] || return 0
+
+		local line key
+		typeset -A seen
+		while IFS= read -r line || [ -n "$line" ]; do
+			if [[ "$line" =~ ^[[:space:]]*# ]]; then
+				[[ "$line" = "# Managed by gt: "* || "$line" = "# It holds only your changes "* \
+					|| "$line" = "# format: "* ]] ||
+					_GT_CONF_DROPPED+=( "$line" )
+				continue
+			fi
+			[[ -z "${line//[[:space:]]/}" ]] && continue
+
+			if [[ "$line" =~ ^ext:([^=]+)=(.+)$ ]]; then
+				key="ext:${match[1]}"
+				_GT_CONF_EXT[${match[1]}]="${match[2]}"
+			elif [[ "$line" =~ ^scheme:([^=]+)=(.+)$ ]]; then
+				key="scheme:${(L)match[1]}"
+				_GT_CONF_SCHEME[${(L)match[1]}]="${match[2]}"
+			elif [[ "$line" =~ ^terminal=(.*)$ ]]; then
+				key=terminal
+				_GT_CONF_TERMINAL="${match[1]}"
+				_GT_CONF_HAS_TERMINAL=true
+			elif [[ "$line" =~ ^([^=]+)=(.+)$ ]]; then
+				if [ "${match[2]}" = DISABLED ] && [[ "${match[1]}" != *-multi ]]; then
+					printf >&2 "${gt_name}: ignoring '%s' in %s: DISABLED is only allowed on a -multi opener\n" \
+						"$line" "$_GT_CONF_FILE"
+					_GT_CONF_DROPPED+=( "$line" )
+					continue
+				fi
+				key="${match[1]}"
+				_GT_CONF_OPENERS[${match[1]}]="${match[2]}"
+			else
+				printf >&2 "${gt_name}: ignoring '%s' in %s: not code=command, ext:extension=code, scheme:scheme=code, or terminal=codes; it is kept, since a newer ${gt_name} may have written it\n" \
+					"$line" "$_GT_CONF_FILE"
+				_GT_CONF_KEPT+=( "$line" )
+				continue
+			fi
+			(( ${+seen[$key]} )) && _GT_CONF_DROPPED+=( "${seen[$key]}" )
+			seen[$key]="$line"
+		done < "$_GT_CONF_FILE"
+	}
+
+	_gt_merge_config() {
+		_gt_builtin_openers
+		_GT_OPENERS+=( "${(@kv)_GT_CONF_OPENERS}" )
+		_GT_EXT_DEFAULTS+=( "${(@kv)_GT_CONF_EXT}" )
+		_GT_SCHEME_DEFAULTS+=( "${(@kv)_GT_CONF_SCHEME}" )
+		local key t
+		if [ "$_GT_CONF_HAS_TERMINAL" = true ]; then
+			_GT_TERMINAL_OPENERS=()
+			for t in "${(s.,.)_GT_CONF_TERMINAL}"; do
+				[ -n "$t" ] && _GT_TERMINAL_OPENERS[$t]=1
+			done
+		fi
+
+		for key in ${(k)_GT_OPENERS}; do
+			if [[ "$key" == *-multi ]] && [ -z "${_GT_OPENERS[${key%-multi}]+x}" ]; then
+				printf >&2 "${gt_name}: ignoring '%s' in %s: there is no '%s' opener\n" \
+					"$key" "$_GT_CONF_FILE" "${key%-multi}"
+				unset "_GT_OPENERS[$key]"
+			fi
+		done
+	}
+
+	_gt_add_url_scheme() {
+		_GT_RES="$1"
+		[ -e "$1" ] && return 0
+		if _gt_is_bare_url "$1"; then
+			_GT_RES="https://$1"
+		elif [[ "$1" =~ '^[0-9]{1,3}([.][0-9]{1,3}){3}(:[0-9]+)?([/?#].*)?$' ]]; then
+			_GT_RES="http://$1"
+		else
+			return 0
+		fi
+		_GT_NOTES+=( "$1 → $_GT_RES (a URL); for a file, give ./$1" )
+	}
+
+	_gt_resolve_resource() {
+		_gt_add_url_scheme "$1"
+		if [ -e "$_GT_RES" ] || ! [[ "$_GT_RES" =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]]; then
+			[[ "$_GT_RES" == /* ]] || _GT_RES="${PWD%/}/$_GT_RES"
+			_GT_RES="${_GT_RES:a}"
+		fi
+	}
+
+	_gt_is_bare_url() {
+		[[ "$1" =~ '^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}(:[0-9]+)?([/?#].*)?$' ]]
+	}
+
+	_gt_is_relative() {
+		[ -n "$1" ] && [[ "$1" != /* ]] \
+			&& ! [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]] && ! _gt_is_bare_url "$1"
+	}
+
+	_gt_relative_resource() {
+		if [ -z "$1" ]; then
+			printf >&2 "${bf}-R${nf} marks the ${uf}resource${nf} as relative; give one, as in ${gt_name} add build build/ -R.\n"
+			return 2
+		elif [[ "$1" == /* ]]; then
+			printf >&2 "'%s' is not a relative path: ${bf}-R${nf} takes one such as build/; give an absolute path without ${bf}-R${nf}.\n" "$1"
+			return 2
+		fi
+		_GT_RES="$1"
+		_gt_is_relative "$_GT_RES" || _GT_RES="./$_GT_RES"
+	}
+
+	_gt_literal_arg() {
+		if [ -n "$2" ] && [ "$2" -gt 0 ]; then
+			printf >&2 "${bf}-L${nf} and ${bf}-R${nf} can't go together: a literal is never read as a path.\n"
+			return 2
+		elif [ -z "$1" ]; then
+			printf >&2 "${bf}-L${nf} saves the ${uf}resource${nf} as typed; give one.\n"
+			return 2
+		fi
+	}
+
+	_gt_read_resources() {
+		local nR="$1" nL="$2" r
+		local -a l
+		shift 2
+		if [ "$nL" -gt 0 ]; then
+			[ $# -gt 0 ] || _gt_literal_arg '' "$nR" || return $?
+			for r in "$@"; do
+				_gt_literal_arg "$r" "$nR" || return $?
+				l+=( "$r" )
+			done
+		elif [ "$nR" -gt 0 ]; then
+			[ $# -gt 0 ] || _gt_relative_resource '' || return $?
+			for r in "$@"; do
+				_gt_relative_resource "$r" || return $?
+				l+=( "$_GT_RES" )
+			done
+		else
+			for r in "$@"; do
+				[ -n "$r" ] || continue
+				_gt_resolve_resource "$r"
+				l+=( "$_GT_RES" )
+			done
+		fi
+		_GT_LIST=( "${l[@]}" )
+	}
+
+	_gt_check_distinct() {
+		local -A seen
+		local r
+		for r in "$@"; do
+			if [ -n "${seen[$r]}" ]; then
+				_gt_home_short "$r"
+				printf >&2 "%s is given twice; a shortcut holds each resource once.\n" "$_GT_RES"
+				return 2
+			fi
+			seen[$r]=1
+		done
+	}
+
+	_gt_resource_is() {
+		local res="$1"
+		[ "$res" = "$2" ] || { [[ "$2" == /* && "$res" == /* ]] && [ "${res:A}" = "${2:A}" ]; }
+	}
+
+	_gt_print_notes() {
+		if [ ${#_GT_NOTES} -gt 0 ]; then
+			printf >&2 '%s\n' "${_GT_NOTES[@]}"
+		fi
+	}
+
+	_GT_DEFAULT_OPENER=""
+	_GT_FILES=()
+	_gt_resolve_default_opener() {
+		setopt local_options no_bash_rematch
+		local resource="$1"
+		if [ -d "$resource" ]; then
+			_GT_DEFAULT_OPENER="cd"
+			return 0
+		fi
+		if ! [ -e "$resource" ] && [[ "$resource" =~ ^([A-Za-z][A-Za-z0-9+.-]*): ]]; then
+			_GT_DEFAULT_OPENER="${_GT_SCHEME_DEFAULTS[${(L)match[1]}]:-open}"
+			return 0
+		fi
+		local basename_res="${resource##*/}"
+		if [ -f "$resource" ] && { [ -x "$resource" ] || ! [[ "$basename_res" =~ [.][^./]+$ ]]; }; then
+			_GT_DEFAULT_OPENER="vim"
+			return 0
+		fi
+		if [[ "$basename_res" =~ [.]([^./]+)$ ]]; then
+			local ext="${match[1]}"
+			if [ -n "${_GT_EXT_DEFAULTS[$ext]+x}" ]; then
+				_GT_DEFAULT_OPENER="${_GT_EXT_DEFAULTS[$ext]}"
+				return 0
+			fi
+		fi
+		_GT_DEFAULT_OPENER="open"
+	}
+
+	_gt_check_opener_code() {
+		local code="$1"
+		if [[ "$code" == *-multi ]]; then
+			printf >&2 "The opener code '%s' is reserved for opening several resources; use '%s', and ${gt_name} runs '%s' when it has several.\n" \
+				"$code" "${code%-multi}" "$code"
+			return 1
+		fi
+	}
+
+	_gt_check_shortcut_opener() {
+		typeset -A _GT_OPENERS _GT_EXT_DEFAULTS _GT_SCHEME_DEFAULTS _GT_TERMINAL_OPENERS
+		_gt_load_openers
+		_gt_openers_check_target "$1"
+	}
+
+	_gt_parse_opens() {
+		_GT_RES=''
+		[ -z "$1" ] && return 0
+		local k
+		local -a keys twice
+		local -A seen
+		keys=( "${(@s:,:)1}" )
+		for k in "${keys[@]}"; do
+			[ "$k" = . ] || _gt_check_key "$k" || return $?
+			seen[$k]=$(( ${seen[$k]:-0} + 1 ))
+		done
+		for k in "${(u)keys[@]}"; do
+			[ "${seen[$k]}" -gt 1 ] && twice+=( "$k" )
+		done
+		if [ ${#twice} -gt 0 ]; then
+			_GT_NOTES+=( "listed more than once, kept: ${twice[*]}" )
+		fi
+		_GT_RES="${keys[*]}"
+		[ "$_GT_RES" = . ] && _GT_RES=''
+		return 0
+	}
+
+	_GT_PICKED=""
+	_gt_auto_pick() {
+		local r why=''
+		local -a picks
+		typeset -A _GT_OPENERS _GT_EXT_DEFAULTS _GT_SCHEME_DEFAULTS _GT_TERMINAL_OPENERS
+		_gt_load_openers
+		_GT_PICKS=()
+		if [ -n "$2" ]; then
+			for r in ${(f)2}; do
+				_gt_resolve_literal_opener "$r"
+				if [ -n "$_GT_PICKED" ]; then
+					(( ${picks[(Ie)$_GT_PICKED]} )) || _GT_PICKS+=( "$r → $_GT_PICKED" )
+					picks+=( "$_GT_PICKED" )
+				else
+					why=no-scheme
+				fi
+			done
+		elif [ -z "$1" ]; then
+			why=none
+		else
+			for r in ${(f)1}; do
+				if _gt_is_relative "$r"; then
+					why=relative
+				elif [[ "$r" == /* ]] && ! [ -e "$r" ]; then
+					[ -n "$why" ] || why=missing
+				else
+					_gt_resolve_default_opener "$r"
+					if ! (( ${picks[(Ie)$_GT_DEFAULT_OPENER]} )); then
+						_gt_home_short "$r"
+						_GT_PICKS+=( "$_GT_RES → $_GT_DEFAULT_OPENER" )
+					fi
+					picks+=( "$_GT_DEFAULT_OPENER" )
+				fi
+			done
+		fi
+		picks=( ${(u)picks} )
+		[ ${#picks} -gt 1 ] && why=differ
+		_GT_RES="$why" _GT_PICKED=''
+		if [ -z "$why" ]; then
+			_GT_PICKED="${picks[1]}"
+		fi
+	}
+
+	_gt_resolve_literal_opener() {
+		setopt local_options no_bash_rematch
+		_GT_PICKED=''
+		[[ "$1" =~ ^([A-Za-z][A-Za-z0-9+.-]*):([^0-9]|$) ]] || return 0
+		_GT_PICKED="${_GT_SCHEME_DEFAULTS[${(L)match[1]}]:-open}"
+	}
+
+	_gt_literal_pick() {
+		typeset -A _GT_OPENERS _GT_EXT_DEFAULTS _GT_SCHEME_DEFAULTS _GT_TERMINAL_OPENERS
+		_gt_load_openers
+		_gt_resolve_literal_opener "$1"
+	}
+
+	_gt_opener_check() {
+		local r
+		[ -n "$3" ] && return 0
+		for r in ${(f)2}; do
+			_gt_literal_pick "$r"
+			if [ -z "$_GT_PICKED" ]; then
+				printf >&2 "The literal '%s' has no scheme for ${bf}${gt_name}${nf} to pick its opener by; give one with ${bf}-o${nf}.\n" "$r"
+				return 2
+			fi
+		done
+		_gt_auto_pick "$1" "$2"
+		if [ "$_GT_RES" = differ ]; then
+			printf >&2 "The resources pick different openers (%s), and open together with one; give it with ${bf}-o${nf}.\n" "${(j:, :)_GT_PICKS}"
+			return 2
+		fi
+	}
+
+	_gt_cmd_opener() {
+		typeset -A _GT_OPENERS _GT_EXT_DEFAULTS _GT_SCHEME_DEFAULTS _GT_TERMINAL_OPENERS
+		typeset -A _GT_CONF_OPENERS _GT_CONF_EXT _GT_CONF_SCHEME
+		local _GT_CONF_TERMINAL="" _GT_CONF_HAS_TERMINAL=false
+		local -a _GT_CONF_DROPPED _GT_CONF_KEPT
+		_gt_builtin_openers
+		typeset -A _B_OPENERS=( "${(@kv)_GT_OPENERS}" ) _B_EXT=( "${(@kv)_GT_EXT_DEFAULTS}" ) \
+			_B_SCHEME=( "${(@kv)_GT_SCHEME_DEFAULTS}" )
+		local _B_TERMINAL="${(j.,.)${(@ko)_GT_TERMINAL_OPENERS}}"
+		_gt_read_config
+		_gt_merge_config
+
+		if [ $# -eq 0 ]; then
+			_gt_openers_interactive
+			return $?
+		fi
+		local sub="$1"; shift
+		case "$sub" in
+			-h|--help) _gt_help opener ;;
+			list) _gt_openers_list ;;
+			set) _gt_openers_set "$@" ;;
+			ext) _gt_openers_ext "$@" ;;
+			scheme) _gt_openers_scheme "$@" ;;
+			terminal) _gt_openers_terminal "$@" ;;
+			rm) _gt_openers_rm "$@" ;;
+			--codes) printf '%s' "${(j: :)${(@ko)_GT_OPENERS}}" ;;
+			*)
+				printf >&2 "Unknown ${gt_name} opener command '%s'; use list, set, ext, scheme, terminal, or rm.\n" "$sub"
+				return 2
+				;;
+		esac
+	}
+
+	_gt_openers_save() {
+		local key line
+		local -a out
+		out=( "# Managed by gt: change it with ${gt_name} opener (see ${gt_name} help opener)."
+			"# It holds only your changes to gt's built-in openers."
+			"# format: $GT_FORMAT" )
+		for key in ${(ko)_GT_CONF_OPENERS}; do
+			out+=( "${key}=${_GT_CONF_OPENERS[$key]}" )
+		done
+		[ "$_GT_CONF_HAS_TERMINAL" = true ] && out+=( "terminal=${_GT_CONF_TERMINAL}" )
+		for key in ${(ko)_GT_CONF_EXT}; do
+			out+=( "ext:${key}=${_GT_CONF_EXT[$key]}" )
+		done
+		for key in ${(ko)_GT_CONF_SCHEME}; do
+			out+=( "scheme:${key}=${_GT_CONF_SCHEME[$key]}" )
+		done
+		out+=( "${_GT_CONF_KEPT[@]}" )
+		if ! mkdir -p "${_GT_CONF_FILE:h}" 2>/dev/null || ! _gt_save "$_GT_CONF_FILE" "${out[@]}"; then
+			printf >&2 "Couldn't write %s; nothing was changed.\n" "$_GT_CONF_FILE"
+			return 1
+		fi
+		for line in "${_GT_CONF_DROPPED[@]}"; do
+			printf >&2 "${gt_name}: removed from %s: '%s'\n" "$_GT_CONF_FILE" "$line"
+		done
+		_GT_CONF_DROPPED=()
+		_gt_merge_config
+	}
+
+	_gt_openers_usage() {
+		printf >&2 "usage: ${gt_name} opener %s\n" "$1"
+		return 2
+	}
+
+	_gt_openers_list() {
+		local key mark width=0
+		for key in ${(k)_GT_OPENERS}; do
+			(( ${#key} > width )) && width=${#key}
+		done
+		printf "Openers (* = changed with ${gt_name} opener):\n"
+		for key in ${(ko)_GT_OPENERS}; do
+			mark=' '; (( ${+_GT_CONF_OPENERS[$key]} )) && mark='*'
+			printf "%s %-*s  %s\n" "$mark" "$width" "$key" "${_GT_OPENERS[$key]}"
+		done
+		printf "\nExtensions:\n"
+		for key in ${(ko)_GT_EXT_DEFAULTS}; do
+			mark=' '; (( ${+_GT_CONF_EXT[$key]} )) && mark='*'
+			printf "%s .%s → %s\n" "$mark" "$key" "${_GT_EXT_DEFAULTS[$key]}"
+		done
+		printf "\nURL schemes (others → open):\n"
+		for key in ${(ko)_GT_SCHEME_DEFAULTS}; do
+			mark=' '; (( ${+_GT_CONF_SCHEME[$key]} )) && mark='*'
+			printf "%s %s: → %s\n" "$mark" "$key" "${_GT_SCHEME_DEFAULTS[$key]}"
+		done
+		mark=' '; [ "$_GT_CONF_HAS_TERMINAL" = true ] && mark='*'
+		printf "\n%s Terminal openers (opened last): %s\n" "$mark" "${${(j:, :)${(@ko)_GT_TERMINAL_OPENERS}}:-(none)}"
+	}
+
+	_gt_openers_check_code() {
+		if ! [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || [[ "$1" == (n|terminal) ]]; then
+			printf >&2 "'%s' can't be an opener code: use letters, digits, '_', '.' and '-' (not first), and not n or terminal.\n" "$1"
+			return 1
+		fi
+	}
+
+	_gt_openers_check_target() {
+		_gt_check_opener_code "$1" || return $?
+		if [ -z "${_GT_OPENERS[$1]+x}" ]; then
+			printf >&2 "There is no '%s' opener; add it with ${gt_name} opener set first.\n" "$1"
+			return 1
+		fi
+	}
+
+	_gt_openers_set() {
+		[ $# -eq 2 ] || { _gt_openers_usage "set code command"; return $?; }
+		local code="$1" command="$2"
+		_gt_openers_check_code "$code" || return $?
+		if [[ "$code" == *-multi ]]; then
+			if [[ "${code%-multi}" == *-multi ]] || [ -z "${_GT_OPENERS[${code%-multi}]+x}" ]; then
+				printf >&2 "There is no '%s' opener for '%s' to be a variant of; set '%s' first.\n" \
+					"${code%-multi}" "$code" "${code%-multi}"
+				return 1
+			fi
+		elif [ "$command" = DISABLED ]; then
+			printf >&2 "DISABLED is only allowed on a -multi opener, such as '%s-multi'.\n" "$code"
+			return 1
+		fi
+		if [ -z "$command" ] || [[ "$command" == *$'\n'* ]]; then
+			printf >&2 "The command must be one non-empty line.\n"
+			return 1
+		fi
+
+		local prev="${_GT_OPENERS[$code]-}" existed=${+_GT_OPENERS[$code]}
+		if [ "$existed" = 1 ] && [ "$prev" = "$command" ]; then
+			printf >&2 "%s is already: %s\n" "$code" "$command"
+			return 0
+		fi
+		if (( ${+_B_OPENERS[$code]} )) && [ "${_B_OPENERS[$code]}" = "$command" ]; then
+			unset "_GT_CONF_OPENERS[$code]"
+		else
+			_GT_CONF_OPENERS[$code]="$command"
+		fi
+		_gt_openers_save || return $?
+		if [ "$existed" = 1 ]; then
+			printf >&2 "changed opener %s\n" "$code"
+			_gt_field command "$prev → $command" >&2
+		else
+			printf >&2 "added opener %s\n" "$code"
+			_gt_field command "$command" >&2
+		fi
+	}
+
+	_gt_openers_ext() {
+		[ $# -eq 2 ] || { _gt_openers_usage "ext extension {code|''}"; return $?; }
+		local ext="$1" code="$2"
+		if ! [[ "$ext" =~ ^[^./=:[:space:]]+$ ]]; then
+			printf >&2 "'%s' isn't an extension; give it without the dot, e.g. csv.\n" "$ext"
+			return 1
+		fi
+		local prev="${_GT_EXT_DEFAULTS[$ext]-}"
+
+		if [ -z "$code" ]; then
+			if ! (( ${+_GT_CONF_EXT[$ext]} )); then
+				if (( ${+_B_EXT[$ext]} )); then
+					printf >&2 ".%s → %s is built in; map it to another opener instead.\n" "$ext" "$prev"
+				else
+					printf >&2 ".%s isn't mapped.\n" "$ext"
+				fi
+				return 0
+			fi
+			unset "_GT_CONF_EXT[$ext]"
+		else
+			_gt_openers_check_target "$code" || return $?
+			if [ "$prev" = "$code" ]; then
+				printf >&2 ".%s is already %s.\n" "$ext" "$code"
+				return 0
+			fi
+			if [ "${_B_EXT[$ext]-}" = "$code" ]; then
+				unset "_GT_CONF_EXT[$ext]"
+			else
+				_GT_CONF_EXT[$ext]="$code"
+			fi
+		fi
+		_gt_openers_save || return $?
+		if [ -n "${_GT_EXT_DEFAULTS[$ext]+x}" ]; then
+			printf >&2 ".%s → %s%s\n" "$ext" "${_GT_EXT_DEFAULTS[$ext]}" "${prev:+  (was $prev)}"
+		else
+			printf >&2 ".%s unmapped  (was %s)\n" "$ext" "$prev"
+		fi
+	}
+
+	_gt_openers_scheme() {
+		[ $# -eq 2 ] || { _gt_openers_usage "scheme scheme {code|''}"; return $?; }
+		local scheme="${(L)1}" code="$2"
+		if ! [[ "$scheme" =~ ^[a-z][a-z0-9+.-]*$ ]]; then
+			printf >&2 "'%s' isn't a URL scheme; give just the scheme, e.g. https.\n" "$1"
+			return 1
+		fi
+		local prev="${_GT_SCHEME_DEFAULTS[$scheme]-}"
+
+		if [ -z "$code" ]; then
+			if ! (( ${+_GT_CONF_SCHEME[$scheme]} )); then
+				if (( ${+_B_SCHEME[$scheme]} )); then
+					printf >&2 "%s: → %s is built in; map it to another opener instead.\n" "$scheme" "$prev"
+				else
+					printf >&2 "%s: isn't mapped.\n" "$scheme"
+				fi
+				return 0
+			fi
+			unset "_GT_CONF_SCHEME[$scheme]"
+		else
+			_gt_openers_check_target "$code" || return $?
+			if [ "$prev" = "$code" ]; then
+				printf >&2 "%s: is already %s.\n" "$scheme" "$code"
+				return 0
+			fi
+			if [ "${_B_SCHEME[$scheme]-}" = "$code" ]; then
+				unset "_GT_CONF_SCHEME[$scheme]"
+			else
+				_GT_CONF_SCHEME[$scheme]="$code"
+			fi
+		fi
+		_gt_openers_save || return $?
+		if [ -n "${_GT_SCHEME_DEFAULTS[$scheme]+x}" ]; then
+			printf >&2 "%s: → %s%s\n" "$scheme" "${_GT_SCHEME_DEFAULTS[$scheme]}" "${prev:+  (was $prev)}"
+		else
+			printf >&2 "%s: → open  (was %s)\n" "$scheme" "$prev"
+		fi
+	}
+
+	_gt_openers_keep_terminal() {
+		_GT_CONF_TERMINAL="${(j.,.)${(@ko)_GT_TERMINAL_OPENERS}}"
+		_GT_CONF_HAS_TERMINAL=true
+		[ "$_GT_CONF_TERMINAL" = "$_B_TERMINAL" ] && _GT_CONF_HAS_TERMINAL=false
+	}
+
+	_gt_openers_terminal() {
+		if [ $# -ne 2 ] || [[ "$2" != (on|off) ]]; then
+			_gt_openers_usage "terminal code {on|off}"; return $?
+		fi
+		local code="$1"
+		if [ "$2" = on ]; then
+			_gt_openers_check_target "$code" || return $?
+			if (( ${+_GT_TERMINAL_OPENERS[$code]} )); then
+				printf >&2 "%s is already terminal.\n" "$code"
+				return 0
+			fi
+			_GT_TERMINAL_OPENERS[$code]=1
+		else
+			if ! (( ${+_GT_TERMINAL_OPENERS[$code]} )); then
+				printf >&2 "%s isn't terminal.\n" "$code"
+				return 0
+			fi
+			unset "_GT_TERMINAL_OPENERS[$code]"
+		fi
+		_gt_openers_keep_terminal
+		_gt_openers_save || return $?
+		if [ "$2" = on ]; then
+			printf >&2 "%s is now terminal  (opens last)\n" "$code"
+		else
+			printf >&2 "%s is no longer terminal\n" "$code"
+		fi
+	}
+
+	_gt_openers_rm() {
+		[ $# -eq 1 ] || { _gt_openers_usage "rm code"; return $?; }
+		local code="$1"
+		if [ -z "${_GT_OPENERS[$code]+x}" ]; then
+			printf >&2 "There is no '%s' opener.\n" "$code"
+			return 1
+		fi
+		if (( ${+_B_OPENERS[$code]} )); then
+			if ! (( ${+_GT_CONF_OPENERS[$code]} )); then
+				printf >&2 "'%s' is built in and can't be removed.\n" "$code"
+				return 1
+			fi
+			unset "_GT_CONF_OPENERS[$code]"
+			_gt_openers_save || return $?
+			printf >&2 "reset opener %s\n" "$code"
+			_gt_field command "${_GT_OPENERS[$code]}" >&2
+			return 0
+		fi
+
+		local f key
+		local -a users exts
+		if [[ "$code" != *-multi ]]; then
+			for f in "${gt_dir}"/**/.gt(DN.); do
+				_gt_read_fields "${f:h}"
+				if [ "${_GT_F[opener]}" = "$code" ]; then
+					_gt_kp "${f:h}"
+					users+=( "$_GT_KP" )
+				fi
+			done
+			for key in ${(ko)_GT_EXT_DEFAULTS}; do
+				[ "${_GT_EXT_DEFAULTS[$key]}" = "$code" ] && exts+=( ".$key" )
+			done
+			for key in ${(ko)_GT_SCHEME_DEFAULTS}; do
+				[ "${_GT_SCHEME_DEFAULTS[$key]}" = "$code" ] && exts+=( "$key:" )
+			done
+		fi
+		if [ ${#users} -gt 0 ]; then
+			printf >&2 "Opener '%s' is used by these shortcuts; change their opener with ${gt_name} edit keypath -o code first:\n" "$code"
+			printf >&2 "  %s\n" "${users[@]}"
+			return 1
+		fi
+		if [ ${#exts} -gt 0 ]; then
+			printf >&2 "Opener '%s' is mapped from %s; change that with ${gt_name} opener ext or ${gt_name} opener scheme first.\n" "$code" "${(j:, :)exts}"
+			return 1
+		fi
+
+		unset "_GT_CONF_OPENERS[$code]"
+		local -a also
+		if (( ${+_GT_CONF_OPENERS[${code}-multi]} )); then
+			unset "_GT_CONF_OPENERS[${code}-multi]"
+			also+=( "and ${code}-multi" )
+		fi
+		if (( ${+_GT_TERMINAL_OPENERS[$code]} )); then
+			unset "_GT_TERMINAL_OPENERS[$code]"
+			_gt_openers_keep_terminal
+			also+=( "off the terminal list" )
+		fi
+		_gt_openers_save || return $?
+		printf >&2 "removed opener %s%s\n" "$code" "${also:+  (${(j:, :)also})}"
+	}
+
+	_gt_openers_interactive() {
+		local choice a b s_terminal s_has_terminal
+		local -A s_openers s_ext s_scheme
+		_gt_openers_list
+		while true; do
+			print
+			read -r "choice?[s]et an opener, map an [e]xtension, map a [u]RL scheme, [t]erminal opener, [r]emove an opener, [l]ist, [q]uit: " || return 0
+			s_openers=( "${(@kv)_GT_CONF_OPENERS}" ) s_ext=( "${(@kv)_GT_CONF_EXT}" )
+			s_scheme=( "${(@kv)_GT_CONF_SCHEME}" )
+			s_terminal="$_GT_CONF_TERMINAL" s_has_terminal="$_GT_CONF_HAS_TERMINAL"
+			case "$choice" in
+				s) read -r "a?Opener code: " && read -r "b?Command (\$@ becomes the resources): " && _gt_openers_set "$a" "$b" ;;
+				e) read -r "a?Extension: " && read -r "b?Opener code (empty removes the mapping): " && _gt_openers_ext "$a" "$b" ;;
+				u) read -r "a?URL scheme: " && read -r "b?Opener code (empty removes the mapping): " && _gt_openers_scheme "$a" "$b" ;;
+				t) read -r "a?Opener code: " && read -r "b?Terminal opener (on/off): " && _gt_openers_terminal "$a" "$b" ;;
+				r) read -r "a?Opener code: " && _gt_openers_rm "$a" ;;
+				l) _gt_openers_list ;;
+				q|'') return 0 ;;
+				*) printf >&2 "Unknown choice '%s'.\n" "$choice" ;;
+			esac || {
+				_GT_CONF_OPENERS=( "${(@kv)s_openers}" ) _GT_CONF_EXT=( "${(@kv)s_ext}" )
+				_GT_CONF_SCHEME=( "${(@kv)s_scheme}" )
+				_GT_CONF_TERMINAL="$s_terminal" _GT_CONF_HAS_TERMINAL="$s_has_terminal"
+				_gt_merge_config
+			}
+		done
+	}
+
+	_gt_open_resources_from_files() {
+		local preview_mode=off
+		if [ "$1" = '-p' ]; then
+			shift; preview_mode=on
+		fi
+
+		typeset -A _GT_OPENERS _GT_EXT_DEFAULTS _GT_SCHEME_DEFAULTS _GT_TERMINAL_OPENERS
+		_gt_load_openers
+
+		typeset -A _opener_resources
+		typeset -A _opener_descriptions
+		typeset -A _opener_keypaths
+
+		local current_shortcut_keypath current_resource
+		local current_self_opening_method
+		local current_hyphenated_description
+		local opener_code relative picked literal item guess
+		local -a items resolved codes picks
+
+		while [ $# -gt 0 ]; do
+			_gt_kp "$1"
+			current_shortcut_keypath="$_GT_KP"
+
+			_gt_read_fields "$1"
+			literal="${_GT_F[literal]}"
+			current_self_opening_method="${_GT_F[opener]}"
+			current_hyphenated_description="${_GT_F[description]}"
+
+			items=( ${(f)_GT_F[resource]} )
+			[ -n "$literal" ] && items=( ${(f)literal} )
+
+			if [ ${#items} -eq 0 ]; then
+				shift; continue
+			fi
+
+			opener_code="$current_self_opening_method"
+			resolved=() codes=() picks=() guess=''
+			for item in "${items[@]}"; do
+				current_resource="$item"
+				relative=false
+				if [ -z "$literal" ] && _gt_is_relative "$item"; then
+					relative=true
+					current_resource="${PWD%/}/$item"
+					current_resource="${current_resource:a}"
+				fi
+				resolved+=( "$current_resource" )
+				[ -n "$current_self_opening_method" ] && continue
+
+				if [ -n "$literal" ]; then
+					_gt_resolve_literal_opener "$item"
+					if [ -z "$_GT_PICKED" ]; then
+						printf >&2 "The literal '%s' has no scheme and no opener, for shortcut at %s; set one with ${bf}${gt_name} edit${nf} %s -o ${uf}opener${nf}.\n" \
+							"$item" "$current_shortcut_keypath" "$current_shortcut_keypath"
+						return 1
+					fi
+					picked="$_GT_PICKED"
+				else
+					_gt_resolve_default_opener "$current_resource"
+					picked="$_GT_DEFAULT_OPENER"
+				fi
+
+				if [ -z "$literal" ] && [[ "$current_resource" == /* ]] && [ ! -e "$current_resource" ]; then
+					if [ "$relative" = true ]; then
+						printf >&2 "No '%s' in %s, for shortcut at %s\n" \
+							"$item" "$PWD" "$current_shortcut_keypath"
+					else
+						printf >&2 "No '%s', for shortcut at %s\n" \
+							"$current_resource" "$current_shortcut_keypath"
+					fi
+					[ "$preview_mode" = on ] || return 1
+					[ -n "$guess" ] || guess="$picked"
+					continue
+				fi
+				if ! (( ${codes[(Ie)$picked]} )); then
+					_gt_home_short "$item"
+					picks+=( "$_GT_RES → $picked" )
+				fi
+				codes+=( "$picked" )
+			done
+			if [ -z "$opener_code" ]; then
+				codes=( ${(u)codes} )
+				if [ ${#codes} -gt 1 ]; then
+					printf >&2 "The resources of shortcut at %s pick different openers (%s); set one with ${bf}${gt_name} edit${nf} %s -o ${uf}opener${nf}.\n" \
+						"$current_shortcut_keypath" "${(j:, :)picks}" "$current_shortcut_keypath"
+					return 1
+				fi
+				opener_code="${codes[1]:-$guess}"
+			fi
+
+			if [ -z "${_GT_OPENERS[$opener_code]+x}" ]; then
+				printf >&2 "Unknown opening method '%s' for shortcut at %s\n" \
+					"$opener_code" "$current_shortcut_keypath"
+				return 1
+			fi
+
+			for current_resource in "${resolved[@]}"; do
+				_opener_resources[$opener_code]+="$current_resource"$'\x1f'
+				_opener_descriptions[$opener_code]+="$current_hyphenated_description"$'\x1f'
+				_opener_keypaths[$opener_code]+="$current_shortcut_keypath"$'\x1f'
+				current_hyphenated_description=''
+			done
+
+			shift
+		done
+
+		local resources
+		for opener_code in ${(k)_opener_resources}; do
+			resources=("${(@ps:\x1f:)_opener_resources[$opener_code]}")
+			[ -z "${resources[-1]}" ] && resources[-1]=()
+			if [ "${#resources[@]}" -gt 1 ] && [ "${_GT_OPENERS[${opener_code}-multi]}" = DISABLED ]; then
+				printf >&2 "Opener '%s' opens one resource at a time (%s-multi=DISABLED), but this call has %d:\n" \
+					"$opener_code" "$opener_code" "${#resources[@]}"
+				printf >&2 '  %s\n' "${resources[@]}"
+				return 1
+			fi
+		done
+
+		local descriptions keypaths count run_code quoted_resources cmd r idx ocode
+		local pwd_before dir_changes=0
+		local -a order run_codes row_ops row_res row_kps row_descs
+		local res_max=40 w_op=0 w_res=0 w_kp=0 cell kp desc c head tail
+
+		for ocode in ${(k)_opener_resources}; do
+			[ -z "${_GT_TERMINAL_OPENERS[$ocode]+x}" ] && order+=("$ocode")
+		done
+		for ocode in ${(k)_opener_resources}; do
+			[ -n "${_GT_TERMINAL_OPENERS[$ocode]+x}" ] && order+=("$ocode")
+		done
+
+		for ocode in "${order[@]}"; do
+			resources=("${(@ps:\x1f:)_opener_resources[$ocode]}")
+			descriptions=("${(@ps:\x1f:)_opener_descriptions[$ocode]}")
+			keypaths=("${(@ps:\x1f:)_opener_keypaths[$ocode]}")
+			[ -z "${resources[-1]}" ] && resources[-1]=()
+			[ -z "${descriptions[-1]}" ] && descriptions[-1]=()
+			[ -z "${keypaths[-1]}" ] && keypaths[-1]=()
+			count=${#resources[@]}
+			run_code="$ocode"
+			if [ "$count" -gt 1 ] && [ -n "${_GT_OPENERS[${ocode}-multi]+x}" ]; then
+				run_code="${ocode}-multi"
+			fi
+			run_codes+=("$run_code")
+			for (( idx=1; idx<=count; idx++ )); do
+				if [ "$idx" -eq 1 ]; then cell="$run_code"; else cell=''; fi
+				row_ops+=("$cell")
+				_gt_home_short "${resources[$idx]}"
+				r="$_GT_RES"
+				if (( ${(m)#r} > res_max )); then
+					head='' tail=''
+					for c in "${(@s::)r}"; do
+						(( ${(m)#head} + ${(m)#c} > (res_max - 1) / 2 )) && break
+						head+="$c"
+					done
+					for c in "${(@Oa)${(@s::)r}}"; do
+						(( ${(m)#tail} + ${(m)#c} > res_max / 2 )) && break
+						tail="$c$tail"
+					done
+					r="$head…$tail"
+				fi
+				row_res+=("$r")
+				kp="${keypaths[$idx]}"
+				row_kps+=("$kp")
+				desc="${descriptions[$idx]}"
+				[[ -z "${desc// /}" ]] && desc=''
+				row_descs+=("$desc")
+				(( ${(m)#cell} > w_op )) && w_op=${(m)#cell}
+				(( ${(m)#r} > w_res )) && w_res=${(m)#r}
+				(( ${(m)#row_kps[-1]} > w_kp )) && w_kp=${(m)#row_kps[-1]}
+			done
+		done
+
+		local table_fd=2
+		[ "$preview_mode" = on ] && table_fd=1
+		{
+			[ "$preview_mode" = on ] && printf "preview\n"
+			for (( idx=1; idx<=${#row_ops}; idx++ )); do
+				if [ -n "${row_descs[$idx]}" ]; then
+					print -r -- "${(mr:w_op:)row_ops[$idx]}  ${(mr:w_res:)row_res[$idx]}  ${(mr:w_kp:)row_kps[$idx]}  ${row_descs[$idx]}"
+				else
+					print -r -- "${(mr:w_op:)row_ops[$idx]}  ${(mr:w_res:)row_res[$idx]}  ${row_kps[$idx]}"
+				fi
+			done
+		} >&$table_fd
+		[ "$preview_mode" = on ] && return 0
+
+		for (( idx=1; idx<=${#order}; idx++ )); do
+			resources=("${(@ps:\x1f:)_opener_resources[${order[$idx]}]}")
+			[ -z "${resources[-1]}" ] && resources[-1]=()
+			quoted_resources=()
+			for r in "${resources[@]}"; do
+				quoted_resources+=("${(q)r}")
+			done
+			local _ifs_save="$IFS"; IFS=' '
+			cmd="${_GT_OPENERS[${run_codes[$idx]}]//\$@/${quoted_resources[*]}}"
+			IFS="$_ifs_save"
+			pwd_before="$PWD"
+			if [ -n "$_GT_OUT_FD" ]; then
+				{ eval "$cmd" } >&$_GT_OUT_FD 2>&$_GT_ERR_FD || return 1
+			else
+				eval "$cmd" || return 1
+			fi
+			[ "$PWD" != "$pwd_before" ] && (( dir_changes++ ))
+		done
+
+		if [ "$dir_changes" -gt 1 ]; then
+			printf >&2 "${gt_name}: the working directory changed %d times in this call; now in %s\n" \
+				"$dir_changes" "$PWD"
+		fi
+		return 0
+	}
+
+
+	_gt_stage() {
+		local s c="${XDG_CONFIG_HOME:-$HOME/.config}/gt/openers.conf"
+		unset _GT_RES
+		mkdir -p "$gt_state_dir" 2>/dev/null && s="$( mktemp -d "$gt_state_dir/tmp.XXXXXX" 2>/dev/null )" || return 1
+		/bin/rm -rf "$gt_state_dir"/tmp.*(N/mh+1)
+		if ! COPYFILE_DISABLE=1 tar -czf "$s/data.tgz" --no-mac-metadata --no-xattrs --no-acls --no-fflags \
+			--exclude .DS_Store -C "${gt_dir:A}" . 2>/dev/null \
+			|| { [ -f "$c" ] && ! /bin/cp "$c" "$s/openers.conf" 2>/dev/null; }; then
+			/bin/rm -rf "$s"
+			return 1
+		fi
+		_GT_RES="$s"
+	}
+
+	_gt_commit() {
+		local s="$1" stack="$gt_state_dir/$2"
+		local -a e
+		{ print -rl -- "$3" "$4" >| "$s/info" } 2>/dev/null || return 1
+		mkdir -p "$stack" 2>/dev/null || return 1
+		e=( "$stack"/<->(Nn/) )
+		/bin/mv "$s" "$stack/$(( ${${e[-1]:t}:-0} + 1 ))" 2>/dev/null || return 1
+		e=( "$stack"/<->(Nn/) )
+		while [ ${#e} -gt $GT_UNDO_MAX ]; do
+			/bin/rm -rf "${e[1]}"
+			e[1]=()
+		done
+	}
+
+	_gt_restore() {
+		local entry="$1" d="${gt_dir:A}" new old c="${XDG_CONFIG_HOME:-$HOME/.config}/gt/openers.conf"
+		new="$( mktemp -d "${d:h}/.${d:t}.undo.XXXXXX" 2>/dev/null )" || return 1
+		old="$new.old"
+		if ! tar -xzf "$entry/data.tgz" -C "$new" 2>/dev/null \
+			|| ! /bin/chmod "$( /usr/bin/stat -f %Lp "$d" )" "$new" 2>/dev/null \
+			|| ! /bin/mv "$d" "$old" 2>/dev/null; then
+			/bin/rm -rf "$new"
+			return 1
+		fi
+		if ! /bin/mv "$new" "$d" 2>/dev/null; then
+			/bin/mv "$old" "$d"
+			/bin/rm -rf "$new"
+			return 1
+		fi
+		if [ -f "$entry/openers.conf" ] && [ -f "$c" ] && /usr/bin/cmp -s "$entry/openers.conf" "$c"; then
+			:
+		elif [ -f "$entry/openers.conf" ]; then
+			mkdir -p "${c:h}" 2>/dev/null && _gt_save "$c" "${(@f)$(<$entry/openers.conf)}"
+		elif [ -L "$c" ]; then
+			_gt_save "$c"
+		else
+			/bin/rm -f "$c"
+		fi
+		if [ $? -ne 0 ]; then
+			/bin/mv "$d" "$new" && /bin/mv "$old" "$d"
+			/bin/rm -rf "$new"
+			return 1
+		fi
+		/bin/chmod -R u+w "$old" 2>/dev/null
+		/bin/rm -rf "$old" 2>/dev/null
+		return 0
+	}
+
+	_gt_wrote() {
+		local res="$_GT_RES"
+		if [ -z "$_GT_WROTE" ] && [ -n "$_GT_RECORDING" ]; then
+			if ! _gt_stage; then
+				_GT_RES="$res"
+				printf >&2 "${gt_name}: couldn't save the shortcuts in %s first; nothing was changed.\n" "$gt_state_dir"
+				return 1
+			fi
+			_GT_STAGE="$_GT_RES" _GT_RES="$res"
+		fi
+		_GT_WROTE=1
+	}
+
+	_gt_record() {
+		setopt local_options local_traps
+		local _GT_RECORDING=1 _GT_STAGE='' ret now cmd="${gt_name} ${(j: :)${(q-)@}}"
+		{
+			_GT_WROTE=''
+			"_gt_cmd_$1" "${@:2}"
+			ret=$?
+		} always {
+			if [ -n "$_GT_WROTE" ]; then
+				trap '' INT TERM HUP QUIT
+				now="$( date '+%Y-%m-%d %H:%M' )"
+				if [ "$ret" != 0 ] && ! [[ $1 == opener && $# -eq 1 ]]; then
+					if _gt_restore "$_GT_STAGE"; then
+						printf >&2 "${gt_name}: put everything back as it was; nothing was changed.\n"
+					elif _gt_commit "$_GT_STAGE" undo "$now" "$cmd"; then
+						_GT_STAGE=''
+						/bin/rm -rf "$gt_state_dir/redo"
+						printf >&2 "${gt_name}: couldn't put the shortcuts back as they were; ${bf}${gt_name} undo -l${nf} lists this change, and ${bf}${gt_name} undo${nf} takes it back.\n"
+					else
+						printf >&2 "${gt_name}: couldn't put the shortcuts back as they were, or save them in %s; this change can't be taken back.\n" "$gt_state_dir"
+					fi
+				elif _gt_commit "$_GT_STAGE" undo "$now" "$cmd"; then
+					_GT_STAGE=''
+					/bin/rm -rf "$gt_state_dir/redo"
+				else
+					printf >&2 "${gt_name}: couldn't save this change in %s; ${gt_name} undo can't take it back.\n" "$gt_state_dir"
+				fi
+			fi
+			[ -n "$_GT_STAGE" ] && /bin/rm -rf "$_GT_STAGE"
+		}
+		return $ret
+	}
+
+	_gt_undo_step() {
+		setopt local_options local_traps
+		local from="$gt_state_dir/$1" to="$2" verb="$3" entry stage='' ret=0
+		local -a e info
+		e=( "$from"/<->(Nn/) )
+		if [ ${#e} -eq 0 ]; then
+			printf >&2 "Nothing to %s.\n" "$1"
+			return 1
+		fi
+		entry="${e[-1]}"
+		info=( "${(@f)$(<$entry/info)}" )
+		if ! _gt_stage; then
+			printf >&2 "Couldn't save the shortcuts in %s; nothing was changed.\n" "$gt_state_dir"
+			return 1
+		fi
+		stage="$_GT_RES"
+		trap '' INT TERM HUP QUIT
+		{
+			if ! _gt_restore "$entry"; then
+				printf >&2 "Couldn't put the shortcuts back from %s; nothing was changed.\n" "$entry"
+				ret=1
+			else
+				_gt_commit "$stage" "$to" "${info[1]}" "${(F)info[2,-1]}" && stage=''
+				/bin/rm -rf "$entry"
+				printf >&2 '%s %s\n' "$verb" "${(F)info[2,-1]}"
+				if [ -n "$stage" ]; then
+					if [ "$to" = redo ]; then
+						printf >&2 "${gt_name}: couldn't save this in %s; ${gt_name} redo can't make the change again.\n" "$gt_state_dir"
+					else
+						printf >&2 "${gt_name}: couldn't save this in %s; ${gt_name} undo can't take the change back.\n" "$gt_state_dir"
+					fi
+				fi
+			fi
+		} always {
+			[ -n "$stage" ] && /bin/rm -rf "$stage"
+		}
+		return $ret
+	}
+
+	_gt_cmd_undo() {
+		local -a o_h o_l e info
+		local entry
+		_gt_getopts undo h=o_h -help=o_h l=o_l -list=o_l -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help undo; return $?; fi
+		if [ ${#_GT_ARGS} -gt 0 ]; then
+			printf >&2 "Too many arguments: ${bf}${gt_name} undo${nf} takes none.\n"
+			return 2
+		fi
+		if [ ${#o_l} -eq 0 ]; then
+			_gt_undo_step undo redo undid
+			return $?
+		fi
+		e=( "$gt_state_dir/undo"/<->(Nn/) )
+		if [ ${#e} -eq 0 ]; then
+			printf >&2 "No changes to undo.\n"
+			return 0
+		fi
+		for entry in "${(@Oa)e}"; do
+			info=( "${(@f)$(<$entry/info)}" )
+			print -r -- "${info[1]}  ${(F)info[2,-1]}"
+		done
+	}
+
+	_gt_cmd_redo() {
+		local -a o_h
+		_gt_getopts redo h=o_h -help=o_h -- "$@" || return $?
+		if [ ${#o_h} -gt 0 ]; then _gt_help redo; return $?; fi
+		if [ ${#_GT_ARGS} -gt 0 ]; then
+			printf >&2 "Too many arguments: ${bf}${gt_name} redo${nf} takes none.\n"
+			return 2
+		fi
+		_gt_undo_step redo undo redid
+	}
+
+	_gt_cmd_help() {
+		if [ $# -gt 1 ]; then
+			printf >&2 "Too many arguments: ${bf}${gt_name} help${nf} takes one ${uf}command${nf}.\n"
+			return 2
+		fi
+		_gt_help_text || return 1
+		if [ $# -eq 1 ] && [ -z "${GT_HELP[$1]+x}" ]; then
+			printf >&2 "No help for '%s': the commands are open, %s.\n" "$1" "${(j:, :)_GT_COMMANDS}"
+			return 2
+		fi
+		_gt_help "$1"
+	}
+
+	_gt_complete() {
+		local what="$1" mode
+		local -a o_x
+		shift
+		case "$what" in
+			commands) printf '%s' "${_GT_COMMANDS[*]}"; return 0 ;;
+			openers) _gt_cmd_opener --codes; return $? ;;
+			keys) mode=nextkeys ;;
+			children) mode=subkeys ;;
+			names) mode=names ;;
+			fields|resources) mode=directory ;;
+			*)
+				printf >&2 "${gt_name} --complete takes commands, openers, keys, children, names, fields or resources.\n"
+				return 2
+				;;
+		esac
+		_gt_getopts '' x=o_x -exact=o_x -- "$@" || return $?
+		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+		_get_shortcut_at_keypath "$mode" "${_GT_ARGS[@]}" || return $?
+		[ "$mode" = directory ] || { printf '%s' "$_GT_RES"; return 0; }
+
+		local dir="$_GT_RES" opener opens under desc
+		local -a rs
+		_gt_read_fields "$dir" || return 1
+		if [ "$what" = resources ]; then
+			rs=( ${(f)_GT_F[resource]} ${(f)_GT_F[literal]} )
+			if [ ${#rs} -gt 0 ]; then
+				print -rl -- "${rs[@]}"
+			fi
+			return 0
+		fi
+		_gt_opener_field "${_GT_F[opener]}" "${_GT_F[resource]}" "${_GT_F[literal]}"
+		opener="$_GT_RES"
+		[[ "$opener" == *"picked when opened"* ]] && opener="(auto)"
+		_gt_opens_label "${_GT_F[opens]}"
+		opens="${_GT_RES:-.}"
+		if [ "${dir:h}" = "$gt_dir" ]; then
+			under=/
+		else
+			_gt_kp "${dir:h}"
+			under="$_GT_KP"
+		fi
+		desc="${_GT_F[description]}"
+		print -rl -- "$opener" "$opens" "$under" "$desc"
+	}
+
+	_gt_open_keypath() {
+		if [ ${#_GT_ARGS} -eq 0 ]; then
+			printf >&2 "Missing keypath.\n"
+			return 2
+		fi
+
+		local item i dot
+		local -a items dirs selfs files all
+		if [[ "${_GT_ARGS[*]}" == *,* ]]; then
+			items=( "${(@s:,:)${(j:/:)_GT_ARGS}}" )
+			items=( "${(@)items:#}" )
+			if [ ${#items} -eq 0 ]; then
+				printf >&2 "No ${uf}keypath${nf} in '%s'.\n" "${_GT_ARGS[*]}"
+				return 2
+			fi
+			[ ${#items} -eq 1 ] && _GT_ARGS=( "${items[1]}" )
+		fi
+		if [ ${#items} -gt 1 ]; then
+			for item in "${items[@]}"; do
+				selfs+=( ${#o_self} )
+				if [[ "$item" == (*/|). ]]; then
+					item="${item%.}"
+					selfs[-1]=1
+					if [ -z "${item//\//}" ]; then
+						printf >&2 "A last ${bf}.${nf} needs a ${uf}keypath${nf} before it.\n"
+						return 1
+					fi
+				fi
+				_get_shortcut_at_keypath directory "$item" || return $?
+				dirs+=( "$_GT_RES" )
+			done
+		else
+			if [ "${_GT_ARGS[-1]}" = . ]; then
+				_GT_ARGS[-1]=()
+				o_self=( --self ) dot=1
+			elif [[ "${_GT_ARGS[-1]}" == */. ]]; then
+				_GT_ARGS[-1]="${_GT_ARGS[-1]%/.}"
+				o_self=( --self ) dot=1
+			fi
+			if [ -n "$dot" ] && [ -z "${${(j::)_GT_ARGS}//\//}" ]; then
+				printf >&2 "A last ${bf}.${nf} needs a ${uf}keypath${nf} before it.\n"
+				return 1
+			fi
+			_get_shortcut_at_keypath directory "${_GT_ARGS[@]}" || return $?
+			dirs=( "$_GT_RES" ) selfs=( ${#o_self} )
+		fi
+		if [ ${#o_c} -gt 0 ]; then
+			_gt_copy_resource "${dirs[@]}"
+			return $?
+		fi
+
+		for (( i = 1; i <= ${#dirs}; i++ )); do
+			if (( selfs[i] )); then
+				files=( "${dirs[i]%/}" )
+			else
+				_GT_FILES=()
+				_gt_get_files_starting_at_folder "${dirs[i]}" || return $?
+				files=( "${_GT_FILES[@]}" )
+			fi
+			if [ "${#files}" -eq 1 ] && _gt_read_fields "${files[1]}" \
+				&& [ -z "${_GT_F[resource]}${_GT_F[literal]}" ]; then
+				_gt_kp "${files[1]}"
+				printf >&2 "Cannot open an empty shortcut: %s.\n" "$_GT_KP"
+				return 1
+			fi
+			all+=( "${files[@]}" )
+		done
+		if [ ${#o_p} -gt 0 ]; then
+			_gt_open_resources_from_files -p "${all[@]}"
+		else
+			_gt_open_resources_from_files "${all[@]}"
+		fi
+	}
+
+	_gt_copy_resource() {
+		local d r label i
+		local -a rs all kps shown disp
+		for d in "${@%/}"; do
+			_gt_kp "$d"
+			_gt_read_fields "$d"
+			rs=() disp=()
+			if [ -n "${_GT_F[literal]}" ]; then
+				rs=( ${(f)_GT_F[literal]} )
+				disp=( "${rs[@]}" )
+			elif [ -z "${_GT_F[resource]}" ]; then
+				printf >&2 "Nothing to copy: %s has no resource.\n" "$_GT_KP"
+				return 1
+			else
+				for r in ${(f)_GT_F[resource]}; do
+					if _gt_is_relative "$r"; then
+						r="${PWD%/}/$r"
+						r="${r:a}"
+					fi
+					rs+=( "$r" )
+					_gt_home_short "$r"
+					disp+=( "$_GT_RES" )
+				done
+			fi
+			all+=( "${rs[@]}" )
+			kps+=( "$_GT_KP" )
+			shown+=( "${(F)disp}" )
+		done
+		if ! print -rn -- "${(F)all}" | pbcopy 2>/dev/null; then
+			printf >&2 "Couldn't copy to the pasteboard (pbcopy failed).\n"
+			return 1
+		fi
+		for (( i = 1; i <= ${#kps}; i++ )); do
+			printf >&2 "copied %s\n" "${kps[i]}"
+			label=resource
+			for r in "${(@f)shown[i]}"; do
+				_gt_field "$label" "$r" >&2
+				label=''
+			done
+		done
+	}
+
+	_gt_open_secure() {
+		local line ret
+		local -a t_x t_self t_c
+		printf >&2 'keypath: '
+		IFS= read -rs line
+		printf >&2 '\n'
+		exec {_GT_OUT_FD}>&1 {_GT_ERR_FD}>&2
+		{
+			{
+				_gt_getopts '' c=t_c -copy=t_c x=t_x -exact=t_x -self=t_self -- ${=line} && {
+					[ ${#t_x} -gt 0 ] && _gt_use_exact_match=true
+					[ ${#t_self} -gt 0 ] && o_self=( --self )
+					[ ${#t_c} -gt 0 ] && o_c=( --copy )
+					_gt_open_keypath
+				}
+			} >/dev/null 2>&1
+			ret=$?
+		} always {
+			exec {_GT_OUT_FD}>&- {_GT_ERR_FD}>&-
+			_GT_OUT_FD='' _GT_ERR_FD=''
+		}
+		if [ $ret -ne 0 ]; then
+			printf >&2 "${gt_name}: couldn't do it.\n"
+		fi
+		return $ret
+	}
+
+	_gt_check_format() {
+		local f n line c="${XDG_CONFIG_HOME:-$HOME/.config}/gt/openers.conf"
+		for f in "$gt_dir/.format" "$c"; do
+			[ -f "$f" ] || continue
+			n=''
+			if [ "$f" = "$c" ]; then
+				while IFS= read -r line || [ -n "$line" ]; do
+					[[ "$line" == '# format: '* ]] && { n="${line#'# format: '}"; break; }
+				done < "$f"
+				[ -n "$n" ] || continue
+			else
+				IFS= read -r n < "$f"
+			fi
+			if ! [[ "$n" == <1-> ]] || (( n > GT_FORMAT )); then
+				_gt_home_short "$f"
+				printf >&2 "${gt_name}: %s is in format %s, which this ${gt_name} (%s, format %s) can't read; update ${gt_name}.\n" \
+					"$_GT_RES" "$n" "$GT_VERSION" "$GT_FORMAT"
+				return 1
+			fi
+		done
+	}
+
+	_gt_report_shadowed() {
+		local f="$gt_state_dir/commands" w known='' open
+		local -a old
+		[ -f "$f" ] && IFS= read -r known < "$f"
+		[ "$known" = "${_GT_COMMANDS[*]}" ] && return 0
+		old=( ${=known} )
+		for w in "${_GT_COMMANDS[@]}"; do
+			(( ${old[(Ie)$w]} )) && continue
+			_gt_child_named "$gt_dir" "$w" || continue
+			_gt_kp "$_GT_RES"
+			if [ "$_GT_KP" = "$w" ]; then
+				printf >&2 "${gt_name}: ${bf}${gt_name} %s${nf} now runs the command %s instead of opening your shortcut %s; open it with ${bf}${gt_name} -- %s${nf}, or rename it with ${bf}${gt_name} edit %s -k${nf} ${uf}key${nf}.\n" \
+					"$w" "$w" "$w" "$w" "$w"
+			else
+				open="$_GT_KP"
+				(( ${_GT_COMMANDS[(Ie)$_GT_KP]} )) && open="-- $_GT_KP"
+				printf >&2 "${gt_name}: ${bf}${gt_name} %s${nf} now runs the command %s instead of opening your shortcut %s (also named %s); open it with ${bf}${gt_name} %s${nf}, and drop that name with ${bf}${gt_name} edit %s -A %s${nf}.\n" \
+					"$w" "$w" "$_GT_KP" "$w" "$open" "$_GT_KP" "$w"
+			fi
+		done
+		mkdir -p "$gt_state_dir" 2>/dev/null && { { print -r -- "${_GT_COMMANDS[*]}" >| "$f" } } 2>/dev/null
+		return 0
+	}
+
+	if [ "$#" -eq 0 ]; then
+		_gt_help_text || return 1
+		printf >&2 "usage:\n%s\n" "$GT_SYN_VAR"
+		printf >&2 "type ${bf}${gt_name} help${nf} for more.\n"
+		return 0
+	fi
+	if [ "$1" = --complete ]; then
+		_gt_check_format 2>/dev/null || return 1
+	elif ! [[ "$1" == (help|-h|--help|-v|--version) ]]; then
+		_gt_check_format || return 1
+	fi
+	if (( ${_GT_COMMANDS[(Ie)$1]} )); then
+		_gt_report_shadowed
+		local cmd="$1"
+		shift
+		if [ -n "$_GT_NO_UNDO" ]; then
+			"_gt_cmd_$cmd" "$@"
+		elif [[ "$cmd" == (add|edit|rm|relocate) ]] || { [ "$cmd" = opener ] && [[ "$1" == (|set|ext|scheme|terminal|rm) ]]; }; then
+			_gt_record "$cmd" "$@"
+		else
+			"_gt_cmd_$cmd" "$@"
+		fi
+		return $?
+	elif [ "$1" = --complete ]; then
+		shift
+		_gt_complete "$@"
+		return $?
+	fi
+
+	local -a o_h o_v o_p o_c o_x o_self o_s
+	_gt_getopts '' h=o_h -help=o_h v=o_v -version=o_v p=o_p -preview=o_p \
+		c=o_c -copy=o_c x=o_x -exact=o_x -self=o_self s=o_s -secure=o_s -- "$@" || return $?
+	[ ${#o_s} -gt 0 ] || _gt_report_shadowed
+	if [ ${#o_h} -gt 0 ]; then
+		_gt_help
+		return $?
+	elif [ ${#o_v} -gt 0 ]; then
+		print -r -- "${gt_name} $GT_VERSION"
+		return 0
+	fi
+	[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
+	if [ ${#o_p} -gt 0 ] && [ ${#o_c} -gt 0 ]; then
+		printf >&2 "${bf}-p${nf} and ${bf}-c${nf} can't go together: ${bf}-c${nf} opens nothing to preview.\n"
+		return 2
+	fi
+	if [ ${#o_s} -eq 0 ]; then
+		_gt_open_keypath
+		return $?
+	elif [ ${#_GT_ARGS} -gt 0 ]; then
+		printf >&2 "${bf}${gt_name} -s${nf} reads the keypath at a prompt; it takes no keypath argument.\n"
+		return 2
+	elif [ ${#o_p} -gt 0 ]; then
+		printf >&2 "${bf}${gt_name} -s${nf} can't preview: ${bf}-p${nf} would show what opens.\n"
+		return 2
+	fi
+	_gt_open_secure

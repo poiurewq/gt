@@ -1,0 +1,184 @@
+
+
+_gt_offer() {
+	local tag="$1" descr="$2" expl
+	shift 2
+	_wanted "$tag" expl "$descr" _gt_compadd -J "$tag" "$@"
+}
+
+_gt_compadd() {
+	local -a a
+	a=( "$@" )
+	local i=${a[(i)-default-]}
+	(( i <= $#a )) && [ "${a[i-1]}" = -J ] && a[i-1,i]=()
+	compadd "${a[@]}"
+}
+
+local gt_name="${service:-$words[1]}"
+local cmd=open start=2
+local -a commands
+commands=( $( "$gt_name" --complete commands 2>/dev/null ) )
+if (( CURRENT > 2 && ${commands[(Ie)${words[2]}]} )); then
+	cmd="${words[2]}"
+	start=3
+fi
+
+if [ "$cmd" = opener ]; then
+	local -a codes
+	case "$CURRENT" in
+		3) _gt_offer subcommands 'opener command' -- list set ext scheme terminal rm ;;
+		4)
+			codes=( $( "$gt_name" --complete openers 2>/dev/null ) )
+			case "${words[3]}" in
+				set|rm) _gt_offer openers opener -- $codes ;;
+				terminal) _gt_offer openers opener -- ${codes:#*-multi} ;;
+			esac
+			;;
+		5)
+			codes=( $( "$gt_name" --complete openers 2>/dev/null ) )
+			case "${words[3]}" in
+				ext|scheme) _gt_offer openers opener -- ${codes:#*-multi} ;;
+				terminal) _gt_offer states 'on or off' -- on off ;;
+			esac
+			;;
+	esac
+	return
+elif [ "$cmd" = help ]; then
+	(( CURRENT == 3 )) && _gt_offer commands command -- open $commands
+	return
+fi
+
+local -a opts vals
+case "$cmd" in
+	open) opts=( -p --preview -c --copy -x --exact --self -h --help -v --version ) ;;
+	add)
+		vals=( -i --include -u --under -d --description -o --opener -O --opens )
+		opts=( -x --exact -R --relative -L --literal -h --help $vals )
+		;;
+	edit)
+		vals=( -k --key -a --add-name -A --remove-name -r --resource -i --include
+			-e --exclude -u --under -d --description -o --opener -O --opens )
+		opts=( -x --exact -R --relative -L --literal -h --help $vals )
+		;;
+	rm) opts=( -x --exact -r --recursive -h --help ) ;;
+	find) opts=( -R --relative -L --literal -h --help ) ;;
+	relocate) opts=( -h --help ) ;;
+	undo) opts=( -l --list -h --help ) ;;
+	redo) opts=( -h --help ) ;;
+	*) opts=( -x --exact -h --help ) ;;
+esac
+
+local -a operands x
+local i w value_of='' ended=false
+for (( i = start; i < CURRENT; i++ )); do
+	w="${words[i]}"
+	if [ -n "$value_of" ]; then
+		value_of=''
+	elif [ "$ended" = false ] && [ "$w" = -- ]; then
+		ended=true
+	elif [ "$ended" = false ] && (( ${vals[(Ie)$w]} )); then
+		value_of="$w"
+	elif [ "$ended" = false ] && [[ "$w" == (-x|--exact) ]]; then
+		x=( -x )
+	elif [ "$ended" = true ] || [[ "$w" != -* ]]; then
+		operands+=( "$w" )
+	fi
+done
+if [ -z "$value_of" ] && [ "$ended" = false ] && [[ "$PREFIX" == --*=* ]] \
+	&& (( ${vals[(Ie)${PREFIX%%=*}]} )); then
+	value_of="${PREFIX%%=*}"
+	compset -P '*='
+fi
+
+_gt_complete_keypath() {
+	local -a before
+	if [[ "$PREFIX" == */* ]]; then
+		before=( ${(s:/:)PREFIX%/*} )
+		compset -P '*/'
+	fi
+	_gt_offer keys "${1:-key}" -- $( "$gt_name" --complete keys $x "${@:2}" "${before[@]}" 2>/dev/null )
+}
+
+local -a now keypath
+if [ "$cmd" = edit ] && [ -n "$value_of" ]; then
+	local skip=false
+	keypath=( "${operands[@]}" )
+	for (( i = CURRENT + 1; i <= $#words; i++ )); do
+		w="${words[i]}"
+		if [ "$skip" = true ]; then
+			skip=false
+		elif [ "$ended" = false ] && [ "$w" = -- ]; then
+			ended=true
+		elif [ "$ended" = false ] && (( ${vals[(Ie)$w]} )); then
+			skip=true
+		elif [ "$ended" = false ] && [[ "$w" == (-x|--exact) ]]; then
+			x=( -x )
+		elif [ "$ended" = true ] || [[ "$w" != -* ]]; then
+			keypath+=( "$w" )
+		fi
+	done
+	now=( "${(@f)$( "$gt_name" --complete fields $x "${keypath[@]}" 2>/dev/null )}" )
+fi
+
+case "$value_of" in
+	'') ;;
+	-u|--under) _gt_complete_keypath "under${now[3]:+ (now: ${now[3]})}"; return ;;
+	-o|--opener)
+		_gt_offer openers "opener${now[1]:+ (now: ${now[1]})}" -- \
+			${${(z)"$( "$gt_name" --complete openers 2>/dev/null )"}:#*-multi}
+		return
+		;;
+	-O|--opens)
+		compset -P '*,'
+		local -a kids
+		[ "$cmd" = edit ] && kids=( $( "$gt_name" --complete children $x "${operands[@]}" 2>/dev/null ) )
+		_gt_offer opens "opens${now[2]:+ (now: ${now[2]})}" -q -S , -- . $kids
+		return
+		;;
+	-d|--description)
+		[ -n "${now[4]}" ] && _gt_offer descriptions 'description now' -- "${now[4]}"
+		return
+		;;
+	-A|--remove-name)
+		_gt_offer names name -- $( "$gt_name" --complete names $x "${operands[@]}" 2>/dev/null )
+		return
+		;;
+	-e|--exclude)
+		_gt_offer resources resource -- ${(f)"$( "$gt_name" --complete resources $x "${operands[@]}" 2>/dev/null )"}
+		return
+		;;
+	-r|--resource|-i|--include) _files; return ;;
+	*) return ;;
+esac
+
+if [ "$ended" = false ] && [[ "$PREFIX" == -* ]]; then
+	_gt_offer options option -- $opts
+	return
+fi
+
+case "$cmd" in
+	add)
+		if [[ ${#operands} == 1 && "${operands[1]}" != (*/*|.|..) ]] \
+			|| [[ ${#operands} == 0 && "$PREFIX" == (*/*|.*|\~*) ]]; then
+			_files
+		fi
+		;;
+	find) (( ${#operands} == 0 )) && _files ;;
+	relocate) (( ${#operands} < 2 )) && _files ;;
+	undo|redo) ;;
+	open|edit|rm|show)
+		local -a kp
+		kp=( "${operands[@]}" )
+		if [[ "$PREFIX" == *,* ]]; then
+			compset -P '*,'
+			kp=()
+		elif [[ "${(j: :)kp}" == *,* ]]; then
+			kp=( ${(s: :)${${(j: :)kp}##*,}} )
+		elif [ "$cmd" = open ] && (( CURRENT == 2 )); then
+			_gt_offer commands command -- $commands
+		fi
+		[ "$cmd" = open ] && (( ${#kp} )) && [[ "$PREFIX" != */* ]] && _gt_offer self 'just the shortcut' -- .
+		_gt_complete_keypath key "${kp[@]}"
+		;;
+	*) _gt_complete_keypath key "${operands[@]}" ;;
+esac

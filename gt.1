@@ -1,0 +1,1026 @@
+.\" gt's manual and the source of its help: gen-help renders it into
+.\" help.zsh (gt help, gt command -h), naming the command as the user
+.\" did. Edit this file, then run: zsh gen-help >| help.zsh
+.\" COMMANDS has one .Ss per command; gt help command prints that part,
+.\" so its heading lists the command words it answers to.
+.Dd December 9, 2026
+.Dt GT 1
+.Os
+.Sh NAME
+.Nm gt
+.Nd define, maintain, and go to shortcuts to resources
+.Sh SYNOPSIS
+.Nm
+.Op Fl p | c
+.Op Fl x
+.Op Fl -self
+.Ar keypath
+.Op Cm \&.
+.Nm
+.Fl s
+.Op Fl c
+.Op Fl x
+.Op Fl -self
+.Nm
+.Cm add
+.Op Fl x
+.Ar key
+.Oo Ar resource
+.Op Fl i Ar resource ...
+.Op Fl R | L
+.Oc
+.Op Fl u Ar parent
+.Op Fl d Ar description
+.Op Fl o Ar opener
+.Op Fl O Ar opens
+.Nm
+.Cm add
+.Op Fl x
+.Ar path
+.Op Fl i Ar resource ...
+.Op Fl R
+.Op Fl u Ar parent
+.Op Fl d Ar description
+.Op Fl o Ar opener
+.Op Fl O Ar opens
+.Nm
+.Cm edit
+.Op Fl x
+.Ar keypath
+.Op Fl k Ar key
+.Op Fl a Ar name
+.Op Fl A Ar name
+.Oo Fl r Ar resource ...
+.Op Fl R | L
+.Oc
+.Op Fl i Ar resource ...
+.Op Fl e Ar resource ...
+.Op Fl u Ar parent
+.Op Fl d Ar description
+.Op Fl o Ar opener
+.Op Fl O Ar opens
+.Nm
+.Cm rm
+.Op Fl x
+.Op Fl r
+.Ar keypath
+.Nm
+.Cm show
+.Op Fl x
+.Ar keypath
+.Nm
+.Cm tree
+.Op Fl x
+.Op Ar keypath
+.Nm
+.Cm check
+.Op Fl x
+.Op Ar keypath
+.Nm
+.Cm find
+.Ar resource
+.Op Fl R | L
+.Nm
+.Cm relocate
+.Ar old new
+.Nm
+.Cm opener
+.Oo
+.Cm list |
+.Cm set Ar code command |
+.Cm ext Ar extension Bro Ar code | '' Brc |
+.Cm scheme Ar scheme Bro Ar code | '' Brc |
+.Cm terminal Ar code Bro Cm on | off Brc |
+.Cm rm Ar code
+.Oc
+.Nm
+.Cm undo
+.Op Fl l
+.Nm
+.Cm redo
+.Nm
+.Cm help
+.Op Ar command
+.Nm
+.Brq Fl h | -help | v | -version
+.Sh DESCRIPTION
+The
+.Nm
+utility lets the user create, maintain, and open shortcuts to local and
+online resources.
+The command is named gt unless the line that sets it up gave it another
+name (see
+.Sx SETUP ) .
+.Pp
+Each shortcut has a
+.Ar key ,
+can be nested under another shortcut, and is named by its
+.Ar keypath :
+the keys from the top down to it, separated by spaces or '/', so
+.Nm Cm work cur
+and
+.Nm Cm work/cur
+are the same.
+Messages write a keypath with '/'.
+A
+.Ar key
+can be any string that does not contain a space, a comma or a '/', does
+not start with '-' or '.', and is not one of
+.Nm Ns 's
+command words (add, check, edit, find, help, opener, redo, relocate, rm,
+show, tree, undo).
+A shortcut can have other names besides its main key (see
+.Cm edit Fl a ) ;
+any of them matches it in a keypath, and messages show its main key.
+Defined shortcuts are stored under
+.Pa ${XDG_DATA_HOME:-$HOME/.local/share}/gt/
+(defaults to
+.Pa ~/.local/share/gt/ ) .
+Each shortcut can have resources (one or several, opened together), an
+opener (see
+.Nm Cm opener ) ,
+a description, and a list of what it opens: itself, its children, or
+both.
+.Pp
+By default each key of a keypath is looked for anywhere below the shortcut
+matched by the key before it.
+If several shortcuts match,
+.Nm
+reports them and does nothing; with
+.Fl x ,
+each key must match exactly one level down.
+.Pp
+.Cm edit ,
+.Cm rm
+and
+.Cm show
+also take several shortcuts at once: a comma-separated list of keypaths
+.Pq Nm Li rm work/old,home/tmp ,
+or
+.Fl
+to read them from standard input, one or more to a line in the same form
+.Pq Nm Li find ~/old | Nm Li edit -x - -o vim .
+Every one is checked before any is changed or shown, so one that matches
+nothing, or a change refused for one, does nothing at all, and the call is
+one change for
+.Nm Cm undo .
+.Pp
+What a command was asked for
+.Po
+.Cm show ,
+.Cm tree ,
+.Cm check ,
+.Cm find ,
+.Cm opener list ,
+.Fl p Ns 's
+preview, help
+.Pc
+goes to standard output; messages about what
+.Nm
+did or couldn't do (added, edited, removed, the table of what a plain open
+opens, warnings, errors) go to standard error, so
+.Nm Cm show work | grep
+and
+.Nm Cm work | ...
+see no status lines.
+.Pp
+Every option has a long form, and every option that takes a value takes
+exactly one: quote a value with spaces
+.Pq Fl d Li 'my work folder' .
+A long option takes its value as the next word or after '='
+.Pq Fl -description Ns Li =notes .
+Options may come anywhere after the command, and
+.Fl -
+ends them, so
+.Nm Fl - Cm show
+opens a shortcut saved under the key show before show was a command; when
+an update adds a command that takes over one of your keys,
+.Nm
+says so once.
+.Sh COMMANDS
+.Ss open
+.Bl -tag -width Ds -compact
+.It Xo
+.Nm
+.Op Fl p | c
+.Op Fl x
+.Op Fl -self
+.Ar keypath
+.Op Cm \&.
+.Xc
+.It Xo
+.Nm
+.Fl s
+.Op Fl c
+.Op Fl x
+.Op Fl -self
+.Xc
+.br
+Open what the shortcut at
+.Ar keypath
+opens: its own resources, or what its
+.Ar opens
+list names (see
+.Nm Cm add Fl O ) ,
+each shortcut with its own opener.
+When one call gives an opener several resources (one shortcut's, or
+several shortcuts'),
+.Nm
+runs its -multi variant if one is defined, so several cd shortcuts open in
+Finder (cd-multi) and several cdl shortcuts are refused
+(cdl-multi=DISABLED).
+.Nm
+warns if the working directory changed more than once in one call.
+A comma-separated list of keypaths
+.Pq Nm Li work,mail
+opens each of them in one call, as
+.Nm
+would open it alone; a shortcut listed twice opens twice.
+Every one is checked before any opens, so one that matches nothing or is
+empty opens nothing at all.
+.Fl p ,
+.Fl c ,
+.Fl x
+and
+.Fl -self
+apply to each; a last
+.Cm \&.
+or /. applies to its keypath alone
+.Pq Nm Li work,mail/. .
+.Bl -tag -width Ds
+.It Fl p , Fl -preview
+Show what would be opened, and with which opener, but open nothing.
+.It Fl c , Fl -copy
+Copy the shortcut's own resources to the pasteboard, one per line, instead
+of opening anything, whatever its
+.Ar opens
+list says, and print them.
+A relative resource (see
+.Nm Cm add Fl R )
+is copied as the full path it names from the current directory.
+.It Fl s , Fl -secure
+Read the
+.Ar keypath
+(or a list of them) at a prompt, without showing it as you type, so
+onlookers don't see which shortcut you open; typed in, it stays out of the
+shell history too.
+.Fl c ,
+.Fl x ,
+.Fl -self
+and a last
+.Cm \&.
+work on the command line or typed in.
+.Nm
+then prints nothing when it opens and one line that says nothing about
+the shortcut when it can't; what the opener itself shows (a directory, a
+browser, an editor) is up to the opener.
+It can't be given a
+.Ar keypath
+argument or
+.Fl p .
+.It Fl x , Fl -exact
+Match each key of
+.Ar keypath
+exactly one level down.
+.It Fl -self , No or Cm \&. No after Ar keypath Pq Nm Li work \&.
+Open only the shortcut's own resources, whatever its
+.Ar opens
+list says.
+.El
+.El
+.Ss add
+.Bl -tag -width Ds -compact
+.It Xo
+.Nm
+.Cm add
+.Op Fl x
+.Ar key
+.Oo Ar resource
+.Op Fl i Ar resource ...
+.Op Fl R | L
+.Oc
+.Op Fl u Ar parent
+.Op Fl d Ar description
+.Op Fl o Ar opener
+.Op Fl O Ar opens
+.Xc
+.It Xo
+.Nm
+.Cm add
+.Op Fl x
+.Ar path
+.Op Fl i Ar resource ...
+.Op Fl R
+.Op Fl u Ar parent
+.Op Fl d Ar description
+.Op Fl o Ar opener
+.Op Fl O Ar opens
+.Xc
+.br
+Add a shortcut named
+.Ar key
+for
+.Ar resource :
+a file path, directory path, or URL.
+With no
+.Ar resource ,
+the shortcut is empty, as a parent for others.
+More go in with
+.Fl i ,
+and the shortcut opens them all together with its one opener
+.Pq Nm Li add news nytimes.com -i bbc.co.uk ,
+so one with a -multi variant runs it.
+A path is saved as an absolute path, so a relative one (., file.txt,
+\&../dir) names what it names in the current directory, and the shortcut
+works from anywhere.
+A URL without its scheme (google.com) is saved with https:// in front, and
+a bare IPv4 address (10.0.0.1, 10.0.0.1:8080/x) with http://, and
+.Nm
+says so; give a file that isn't there yet as a path (./todo.txt).
+Given only a
+.Ar path
+(one with a / in it, or . or ..),
+.Nm Cm add
+names the shortcut after the path's last name:
+.Nm Li add \&.
+in ~/w/brew adds brew for ~/w/brew, and
+.Nm Li add ./notes.md -i ./todo.md
+adds notes.md (with
+.Fl R ,
+the last name of the path as typed).
+Any other word without a / is a
+.Ar key ;
+a URL, a literal, or a last name that can't be a key (.config, a command
+word) needs one given.
+.Bl -tag -width Ds
+.It Fl i , Fl -include Ar resource
+Add another
+.Ar resource
+after the first, read the same way; give it once for each (as
+.Nm Cm edit Fl i
+does).
+None can be given twice.
+.It Fl R , Fl -relative
+Save
+.Ar resource
+(each of them) as a path relative to wherever you are when the shortcut
+opens
+.Pq Nm Li add build build/ -R .
+It is saved as typed and resolved from the current directory each time the
+shortcut opens, which is also when its opener is picked: if it isn't
+there,
+.Nm
+says so and opens nothing
+.Pf ( Fl p
+warns), unless the opener was set with
+.Fl o .
+It can't be absolute, and is never read as a URL: notes.md is the file
+notes.md.
+.Cm show
+and
+.Cm tree
+mark it relative.
+.It Fl L , Fl -literal
+Save
+.Ar resource
+(each of them) exactly as typed, and hand it to its opener as typed: it is
+never read as a path, gets no scheme, and isn't checked to exist
+.Pq Nm Li add box 'me@box.lan' -L -o myssh .
+With a scheme (ssh://box), its opener is picked by the scheme, as for a
+URL; without one, give it with
+.Fl o .
+A digit after the colon is a port, not a scheme: box:22 needs
+.Fl o .
+An opener built on open (open -a Safari) reads a literal with no scheme as
+a file in the current directory, so 10.0.0.1 fails as a missing file: give
+a host or address to such an opener as a URL, without
+.Fl L
+.Pf ( Nm Li add box 10.0.0.1
+saves http://10.0.0.1) or as a literal with its scheme.
+.Cm show
+and
+.Cm tree
+mark it literal.
+.It Fl u , Fl -under Ar parent
+Put the shortcut under the shortcut at the keypath
+.Ar parent
+(work/cur, or 'work cur');
+.Cm /
+is the top level.
+.It Fl d , Fl -description Ar description
+Describe the shortcut.
+.It Fl o , Fl -opener Ar opener
+How to open the resource: an opener code that
+.Nm Cm opener list
+lists; any other code is refused.
+Without
+.Fl o ,
+or with
+.Fl o
+\(aq\(aq,
+.Nm
+picks the opener each time the shortcut opens, for the resource type
+(directory \(-> cd; extensionless or executable file \(-> vim; other file
+\(-> extension lookup; URL \(-> scheme lookup); a file or directory that
+isn't there opens nothing
+.Pf ( Fl p
+warns).
+Several resources must all pick the same opener, else give it with
+.Fl o .
+Messages mark a picked opener (auto).
+.It Fl O , Fl -opens Ar opens
+What
+.Nm Ar keypath
+opens: a comma-separated list of the shortcut's first-level children, by
+any of their names, and
+.Cm \&.
+for the shortcut itself, opened in that order
+(\-O\ .,notes,repo).
+Each child opens what its own list says.
+A key listed twice opens twice
+.Pf ( Nm
+warns), and a key with no such child fails when opening.
+Without
+.Fl O ,
+or with
+.Fl O Cm \&.
+or
+.Fl O
+\(aq\(aq,
+the shortcut opens just itself.
+.It Fl x , Fl -exact
+Match the keys of
+.Ar parent
+exactly one level down.
+.El
+.El
+.Ss edit
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm edit
+.Op Fl x
+.Ar keypath
+.Op Fl k Ar key
+.Op Fl a Ar name
+.Op Fl A Ar name
+.Oo Fl r Ar resource ...
+.Op Fl R | L
+.Oc
+.Op Fl i Ar resource ...
+.Op Fl e Ar resource ...
+.Op Fl u Ar parent
+.Op Fl d Ar description
+.Op Fl o Ar opener
+.Op Fl O Ar opens
+.Xc
+.br
+Change the shortcut at
+.Ar keypath :
+give at least one option.
+.Fl r ,
+.Fl R ,
+.Fl L ,
+.Fl u ,
+.Fl d ,
+.Fl o
+and
+.Fl O
+take what they take for
+.Nm Cm add ;
+\(aq\(aq given to
+.Fl r ,
+.Fl d ,
+.Fl o
+or
+.Fl O
+clears that field, as if the shortcut had been added without it.
+.Fl r ,
+.Fl i
+and
+.Fl e
+may each be given several times, one
+.Ar resource
+each.
+Several shortcuts at once (a comma-separated list of keypaths, or - to
+read them from standard input) take only
+.Fl u ,
+.Fl d ,
+.Fl o
+and
+.Fl O
+\(aq\(aq;
+with
+.Fl u ,
+none of them can be under another, and no two can share a name.
+.Bl -tag -width Ds
+.It Fl k , Fl -key Ar key
+Change the shortcut's main key to
+.Ar key ;
+its other names stay.
+If
+.Ar key
+is one of its other names, the two swap:
+.Ar key
+becomes the main key and the old main key another name.
+.It Fl a , Fl -add-name Ar name
+Give the shortcut another
+.Ar name ,
+which matches it in a keypath just as its main key does.
+The names are kept in the name of the shortcut's directory
+(main,other,...), so they move, change, and go with the shortcut.
+No two shortcuts under the same parent may share a name.
+.It Fl A , Fl -remove-name Ar name
+Remove the other name
+.Ar name .
+The main key can't be removed; change it with
+.Fl k .
+.It Fl r , Fl -resource Ar resource
+Replace the resources with the ones given, saved as with
+.Nm Cm add
+.Pf ( Fl R
+for relative paths,
+.Fl L
+for literals); '' alone clears them.
+It can't go with
+.Fl i
+or
+.Fl e .
+.It Fl i , Fl -include Ar resource
+Add
+.Ar resource
+after the shortcut's others, read as they were: as typed for literals,
+relative for relative paths, else as
+.Nm Cm add
+reads it.
+One it already has, matched as for
+.Fl e ,
+is refused.
+.It Fl e , Fl -exclude Ar resource
+Remove
+.Ar resource ,
+read as for
+.Fl i
+and matched as
+.Nm Cm find
+matches (google.com is https://google.com).
+One it doesn't have is refused.
+Given with
+.Fl i ,
+it is removed first.
+.It Fl u , Fl -under Ar parent
+Move the shortcut, with everything under it, under the shortcut at
+.Ar parent ,
+or to the top level with
+.Cm / .
+.It Fl o , Fl -opener Ar opener
+Change the opener.
+\(aq\(aq has
+.Nm
+pick it when the shortcut opens, as with
+.Nm Cm add ;
+a code is kept whatever the resource.
+.It Fl x , Fl -exact
+Match the keys of
+.Ar keypath
+and
+.Ar parent
+exactly one level down.
+.El
+.El
+.Ss rm
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm rm
+.Op Fl x
+.Op Fl r
+.Ar keypath
+.Xc
+.br
+Remove the shortcut at
+.Ar keypath .
+Its children are not removed but move up to its parent.
+.Nm
+first shows what will be removed or moved and asks for confirmation,
+reading the answer from standard input (so
+.Ql print y | Nm Li rm Ar keypath
+works in scripts); any answer other than
+.Cm y ,
+or no answer, removes nothing and exits 1.
+Several shortcuts at once (a comma-separated list of keypaths, or - to
+read them from standard input) are shown together and asked about once;
+none of them can be under another, and no two children can move up onto
+one name.
+With
+.Fl ,
+standard input holds the keypaths, so the answer is read from the
+terminal, and without one
+.Nm Cm rm Fl
+removes nothing.
+.Bl -tag -width Ds
+.It Fl r , Fl -recursive
+Remove every shortcut under it too.
+.El
+.El
+.Ss show
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm show
+.Op Fl x
+.Ar keypath
+.Xc
+.br
+Show everything about the shortcut at
+.Ar keypath ;
+several (a comma-separated list of keypaths, or - to read them from
+standard input) are shown in turn, a blank line between them.
+.El
+.Ss tree
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm tree
+.Op Fl x
+.Op Ar keypath
+.Xc
+.br
+Display the shortcuts as a tree with the description, if any, of each
+shortcut, and its other names, if any, in parentheses after its main key.
+With
+.Ar keypath ,
+start at that shortcut;
+.Cm /
+is the top level.
+.El
+.Ss check
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm check
+.Op Fl x
+.Op Ar keypath
+.Xc
+.br
+List the broken shortcuts, each by its keypath with what's wrong with it:
+each file or directory resource (an absolute path) that doesn't exist, an
+opener code with no opener, or a key in its
+.Ar opens
+list that no child has.
+URLs, with or without a scheme, relative paths
+.Pq Fl R ,
+which resolve wherever the shortcut is opened, and literals
+.Pq Fl L
+aren't checked.
+With
+.Ar keypath ,
+check only that shortcut and those under it;
+.Cm /
+is the top level.
+Nothing is changed; fix a shortcut with
+.Nm Cm edit
+or remove it with
+.Nm Cm rm .
+Exits 0 whether or not any are broken.
+.El
+.Ss find
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm find
+.Ar resource
+.Op Fl R | L
+.Xc
+.br
+List the keypath of every shortcut with the resource
+.Ar resource
+(one of its resources, if it has several), one per line.
+.Ar resource
+is read as
+.Nm Cm add
+reads it: a URL, or a path from the current directory (., file.txt,
+\&../dir), so type it as you would to add it.
+Only that very resource matches, never what is inside a directory; a path
+reached through a symlink matches the same file or directory, and
+google.com finds a shortcut saved as google.com before
+.Nm Cm add
+gave a URL its https://.
+Relative and literal shortcuts
+.Pf ( Nm Cm add Fl R ,
+.Fl L )
+aren't matched.
+Exits 1 if no shortcut has it.
+.Bl -tag -width Ds
+.It Fl R , Fl -relative
+Match only relative shortcuts, by the path they store, as typed to
+.Nm Cm add Fl R
+(build/).
+.It Fl L , Fl -literal
+Match only literal shortcuts, whose resource is exactly
+.Ar resource
+as typed to
+.Nm Cm add Fl L .
+.El
+.El
+.Ss relocate
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm relocate
+.Ar old new
+.Xc
+.br
+Point every resource that is
+.Ar old ,
+or a path or URL under it, at the same place under
+.Ar new ,
+in every shortcut that has one, as when a folder or a site moves
+.Pf ( Nm Li relocate ~/work ~/archive/work ,
+.Nm Li relocate https://old.example.com https://new.example.com ) .
+.Ar old
+and
+.Ar new
+are read as
+.Nm Cm add
+reads a resource, so a relative path names what it names in the current
+directory, and
+.Ar old
+need not exist any more; a path reached through a symlink matches too, as
+for
+.Nm Cm find ,
+but a shortcut whose resource is itself a symlink into
+.Ar old
+is left as it is.
+~/work matches ~/work/a but not ~/workshop.
+A URL matches up to a '/', '?', '#' or the end, or a port when
+.Ar old
+and
+.Ar new
+are both just a scheme and host (https://old.example.com matches
+https://old.example.com:8080/x); its scheme and host match in any case,
+the rest exactly, and http never matches https.
+Relative and literal shortcuts
+.Pf ( Nm Cm add Fl R ,
+.Fl L )
+are left alone, and a path can't be relocated to a URL or the reverse.
+.Nm
+first shows each shortcut's resource as it is and as it will be, and asks
+for confirmation as
+.Nm Cm rm
+does
+.Pq Li print y | Nm Li relocate Ar old new ;
+every shortcut changes, or none, as one change for
+.Nm Cm undo .
+Exits 1 if no shortcut has such a resource.
+.El
+.Ss opener
+.Bl -tag -width Ds
+.It Xo
+.Nm
+.Cm opener
+.Oo
+.Cm list |
+.Cm set Ar code command |
+.Cm ext Ar extension Bro Ar code | '' Brc |
+.Cm scheme Ar scheme Bro Ar code | '' Brc |
+.Cm terminal Ar code Bro Cm on | off Brc |
+.Cm rm Ar code
+.Oc
+.Xc
+.br
+Manage openers, the commands that open resources, each named by a
+.Ar code .
+Without a command,
+.Nm
+lists the openers and prompts for changes.
+Built in are open (open $@), vim (vim -p $@), cd (cd $@) and cdl (cd $@ &&
+ls -lh).
+Your changes are saved in
+.Pa ${XDG_CONFIG_HOME:-$HOME/.config}/gt/openers.conf ,
+which only
+.Nm Cm opener
+should edit; it rewrites the file whole, listing any hand-added lines it
+removes, and keeps a line it can't read, which a newer
+.Nm
+may have written.
+A code may use letters, digits, '_', '.' and '-' (not first), and can't be
+n or terminal.
+.Bl -tag -width Ds
+.It Cm list
+.br
+Show the openers, the extension and URL scheme mappings, and the terminal
+openers; * marks your changes.
+.It Cm set Ar code command
+Add or change an opener.
+.Cm $@
+in
+.Ar command
+is replaced by the resources, so quote
+.Ar command .
+Openers run in the current shell, so one can chain shell commands:
+.Bd -literal -offset indent
+.Nm Li opener set proj 'cd $@ && source .venv/bin/activate && nvim .'
+.Ed
+.Pp
+.Ar code Ns Cm -multi
+runs instead of
+.Ar code
+when one call gives
+.Ar code
+several resources, and needs
+.Ar code
+to exist.
+Its command may be
+.Cm DISABLED ,
+which makes
+.Ar code
+refuse several resources; no other opener may be DISABLED.
+Built in: cd-multi (open -a Finder $@) and cdl-multi (DISABLED).
+.It Cm ext Ar extension Brq Ar code | ''
+Have
+.Nm
+pick
+.Ar code
+for files ending in
+.Pf . Ar extension ;
+\(aq\(aq removes your mapping.
+Built in: csv \(-> vim, txt \(-> open, md \(-> open.
+A shortcut whose opener
+.Nm
+picks (no
+.Fl o )
+picks it when it opens, so it follows the change.
+.It Cm scheme Ar scheme Brq Ar code | ''
+Have
+.Nm
+pick
+.Ar code
+for URLs starting with
+.Ar scheme Ns :
+(https://..., mailto:...), whatever their path ends in; '' removes your
+mapping.
+A URL whose scheme isn't mapped gets open.
+Built in: http \(-> open, https \(-> open.
+A shortcut whose opener
+.Nm
+picks follows the change, as with
+.Cm ext .
+.It Cm terminal Ar code Brq Cm on | off
+Mark or unmark
+.Ar code
+as an opener that takes over the terminal; those open after all others.
+Built in: vim, nvim.
+.It Cm rm Ar code
+Remove an opener you added, with its -multi variant and its place among
+the terminal openers, or put back a built-in one you changed.
+An opener that a shortcut, extension mapping, or scheme mapping still uses
+is not removed.
+.El
+.El
+.Ss undo, redo
+.Bl -tag -width Ds -compact
+.It Xo
+.Nm
+.Cm undo
+.Op Fl l
+.Xc
+.It Xo
+.Nm
+.Cm redo
+.Xc
+.br
+Take back the last change that
+.Nm Cm add ,
+.Cm edit ,
+.Cm rm ,
+.Cm relocate
+or
+.Cm opener
+made; run it again to take back the one before, up to the last 50
+changes, newest first.
+.Nm Cm redo
+makes the last undone change again; a new change leaves nothing to redo.
+Before each change,
+.Nm
+saves the shortcuts and openers.conf under
+.Pa ${XDG_STATE_HOME:-$HOME/.local/state}/gt/ ,
+and an undo puts them back as they were then.
+A whole interactive
+.Nm Cm opener
+session is one change.
+A change that fails partway, or is interrupted, is put back as it was, and
+there is nothing to undo; in an interactive
+.Nm Cm opener
+session, only the step that failed.
+.Bl -tag -width Ds
+.It Fl l , Fl -list
+List the changes
+.Nm Cm undo
+can take back, newest first: when each was made, and its command.
+.El
+.El
+.Ss help
+.Bl -tag -width Ds
+.It Xo
+.Nm Cm help Op Ar command ,
+.Nm Fl h ,
+.Nm Fl -help
+.Xc
+Print this page, or only the part about
+.Ar command
+(open for opening a keypath);
+.Nm Ar command Fl h
+does the same.
+.It Xo
+.Nm Fl v ,
+.Nm Fl -version
+.Xc
+Print the version of
+.Nm .
+.El
+.Sh SETUP
+.Nm
+is a zsh function, defined by a line in
+.Pa ~/.zshrc ,
+where
+.Ar dir
+is the folder its files are installed in:
+.Bd -literal -offset indent
+source \f[I]dir\f[]/init.zsh [\f[I]name\f[]]
+.Ed
+.Pp
+The command is named
+.Ar name ,
+gt if none is given, and nothing else is defined under gt, so it can be
+installed alongside another gt (Graphite's, say); its messages, help and
+completion use that name.
+The line can go before or after compinit.
+.Sh COMPLETION
+The zsh completion completes commands, options, keys and option values
+with TAB.
+Its group headings, and the value a field has now that
+.Nm Cm edit
+shows in them (opener (now: vim)), appear only when zsh's descriptions
+format is set.
+To turn them on, add this line to
+.Pa ~/.zshrc :
+.Bd -literal -offset indent
+zstyle ':completion:*:descriptions' format '%F{yellow}-- %d --%f'
+.Ed
+.Pp
+To turn them off, remove that line, or run:
+.Bd -literal -offset indent
+zstyle -d ':completion:*:descriptions' format
+.Ed
+.Sh EXIT STATUS
+The
+.Nm
+utility exits with one of the following values; the error message says
+what went wrong:
+.Pp
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.It 1
+.Nm
+couldn't do it: the keypath matches no shortcut or several, a change was
+refused, an opener failed, or a file couldn't be read or written.
+.It 2
+Usage error: an unknown option, an option missing its value or given
+twice, or missing or extra arguments.
+.El
+.Sh EXAMPLES
+In the folder holding your work files, add a shortcut to it named
+.Sq work ,
+described as
+.Sq my work folder :
+.Pp
+.Dl $ Nm Li add work \&. -d 'my work folder'
+.Pp
+In the folder holding file.txt, add a shortcut to it named
+.Sq current
+under
+.Sq work .
+file.txt doesn't have to be in the work folder:
+.Sq current
+is under
+.Sq work
+only in the shortcut tree.
+.Pp
+.Dl $ Nm Li add current file.txt -u work
+.Pp
+Show the shortcuts under
+.Sq work .
+.Nm
+completes keys with TAB.
+.Pp
+.Dl $ Nm Li tree work
+.Pp
+Rename
+.Sq current
+to
+.Sq latest
+and point it at file2.txt in the current folder.
+.Pp
+.Dl $ Nm Li edit work/current -k latest -r file2.txt
