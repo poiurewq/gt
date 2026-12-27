@@ -1,7 +1,7 @@
 	emulate -L zsh
 	local gt_name=$funcstack[1]
 
-	local GT_VERSION="1.0.1"
+	local GT_VERSION="1.1.1"
 	local -i GT_FORMAT=1
 	local nf='' bf='' uf=''
 	if [[ -t 1 && -t 2 && $TERM != dumb ]]; then
@@ -309,6 +309,22 @@
 		fi
 	}
 
+	_gt_split_names() {
+		local n
+		local -a names
+		names=( "${(@s:,:)2}" )
+		for n in "${names[@]}"; do
+			if [ -z "$n" ]; then
+				printf >&2 "${bf}%s${nf} takes names separated by commas; '%s' has an empty one.\n" "$1" "$2"
+				return 2
+			elif [ "${names[(ie)$n]}" -ne "${names[(Ie)$n]}" ]; then
+				printf >&2 "${bf}%s${nf} has '%s' more than once; give each name once.\n" "$1" "$n"
+				return 2
+			fi
+		done
+		_GT_LIST=( "${names[@]}" )
+	}
+
 	_gt_has_name() {
 		local -a names
 		names=( ${(Ls:,:)1:t} )
@@ -433,6 +449,11 @@
 		_GT_RES="${1:-(none)}"
 	}
 
+	_gt_in_utf8() {
+		local LC_ALL=en_US.UTF-8
+		{ "$@" } always { LC_ALL=C }
+	}
+
 	_gt_field() {
 		printf '  %-13s%s\n' "$1" "$2"
 	}
@@ -485,12 +506,12 @@
 	}
 
 	_gt_cmd_add() {
-		local -a o_h o_x o_R o_L o_i o_u o_d o_o o_O
-		_gt_getopts add h=o_h -help=o_h x=o_x -exact=o_x R=o_R -relative=o_R L=o_L -literal=o_L \
+		local -a o_h o_x o_a o_R o_L o_i o_u o_d o_o o_O
+		_gt_getopts add h=o_h -help=o_h x=o_x -exact=o_x a+:=o_a -add-name+:=o_a R=o_R -relative=o_R L=o_L -literal=o_L \
 			i+:=o_i -include+:=o_i u+:=o_u -under+:=o_u d+:=o_d -description+:=o_d \
 			o+:=o_o -opener+:=o_o O+:=o_O -opens+:=o_O -- "$@" || return $?
 		if [ ${#o_h} -gt 0 ]; then _gt_help add; return $?; fi
-		_gt_check_once o_u o_d o_o o_O || return $?
+		_gt_check_once o_a o_u o_d o_o o_O || return $?
 		[ ${#o_x} -gt 0 ] && _gt_use_exact_match=true
 		set -- "${_GT_ARGS[@]}"
 		if [ $# -eq 0 ]; then
@@ -506,6 +527,15 @@
 		else
 			shift
 			_gt_check_name "$key" || return $?
+		fi
+		local -a other_names
+		local n
+		if [ ${#o_a} -gt 0 ]; then
+			_gt_split_names -a "${o_a[2]}" || return $?
+			other_names=( "${_GT_LIST[@]}" )
+			for n in "${other_names[@]}"; do
+				_gt_check_name "$n" || return $?
+			done
 		fi
 		local -a i_vals
 		local i
@@ -546,6 +576,10 @@
 			_gt_named_key "$key" "${_GT_LIST[1]}" "${#o_R}" "${#o_L}" || return $?
 			key="$_GT_RES"
 		fi
+		if (( ${other_names[(Ie)$key]} )); then
+			printf >&2 "'%s' is the shortcut's main key; ${bf}-a${nf} gives it other names.\n" "$key"
+			return 2
+		fi
 
 		if [ ${#o_o} -gt 0 ]; then
 			_gt_opener_arg "${o_o[2]}" || return $?
@@ -553,10 +587,19 @@
 		fi
 		_gt_opener_check "$resource" "$literal" "$opening_method_code" || return $?
 
-		local shortcut_dir="${parent_dir}/${key}"
+		local -a names
+		names=( "$key" "${other_names[@]}" )
+		local shortcut_dir="${parent_dir}/${(j:,:)names}"
 		if _gt_name_taken "$parent_dir" '' "$key"; then
 			_gt_kp "$shortcut_dir"
 			printf >&2 "%s already exists.\n" "$_GT_KP"
+			return 1
+		elif _gt_name_taken "$parent_dir" '' "${other_names[@]}"; then
+			_gt_kp "$shortcut_dir"
+			local new_kp="$_GT_KP"
+			_gt_kp "$_GT_RES"
+			printf >&2 "%s can't take those names: %s already has one of them (%s).\n" \
+				"$new_kp" "$_GT_KP" "${_GT_RES:t}"
 			return 1
 		fi
 		local shortcut_file_absolute_path="${shortcut_dir}/.gt"
@@ -711,8 +754,18 @@
 			_gt_check_name "${o_k[2]}" || return $?
 			new_key="${o_k[2]}"
 		fi
+		local -a a_names A_names
+		local n
 		if [ ${#o_a} -gt 0 ]; then
-			_gt_check_name "${o_a[2]}" || return $?
+			_gt_split_names -a "${o_a[2]}" || return $?
+			a_names=( "${_GT_LIST[@]}" )
+			for n in "${a_names[@]}"; do
+				_gt_check_name "$n" || return $?
+			done
+		fi
+		if [ ${#o_A} -gt 0 ]; then
+			_gt_split_names -A "${o_A[2]}" || return $?
+			A_names=( "${_GT_LIST[@]}" )
 		fi
 		if [ ${#r_vals} -gt 0 ]; then
 			_gt_read_resources "${#o_R}" "${#o_L}" "${r_vals[@]}" || return $?
@@ -761,26 +814,25 @@
 		fi
 
 		local -a new_names
-		local a_name="${o_a[2]}" A_name="${o_A[2]}"
 		new_names=( ${(s:,:)prev_dirname} )
 		_gt_kp "$ste_folder"
-		if [ ${#o_A} -gt 0 ]; then
-			if [ "$A_name" = "$prev_key" ]; then
-				printf >&2 "'%s' is the main key of %s; rename it with ${bf}-k${nf}.\n" "$A_name" "$_GT_KP"
+		for n in "${A_names[@]}"; do
+			if [ "$n" = "$prev_key" ]; then
+				printf >&2 "'%s' is the main key of %s; rename it with ${bf}-k${nf}.\n" "$n" "$_GT_KP"
 				return 1
-			elif ! (( ${new_names[(Ie)$A_name]} )); then
-				printf >&2 "'%s' is not a name of %s.\n" "$A_name" "$_GT_KP"
-				return 1
-			fi
-			new_names[${new_names[(Ie)$A_name]}]=()
-		fi
-		if [ ${#o_a} -gt 0 ]; then
-			if (( ${new_names[(Ie)$a_name]} )); then
-				printf >&2 "'%s' is already a name of %s.\n" "$a_name" "$_GT_KP"
+			elif ! (( ${new_names[(Ie)$n]} )); then
+				printf >&2 "'%s' is not a name of %s.\n" "$n" "$_GT_KP"
 				return 1
 			fi
-			new_names+=( "$a_name" )
-		fi
+			new_names[${new_names[(Ie)$n]}]=()
+		done
+		for n in "${a_names[@]}"; do
+			if (( ${new_names[(Ie)$n]} )); then
+				printf >&2 "'%s' is already a name of %s.\n" "$n" "$_GT_KP"
+				return 1
+			fi
+			new_names+=( "$n" )
+		done
 		local swapped=false
 		if [ "$new_key" != "$prev_key" ] && (( ${new_names[(Ie)$new_key]} )); then
 			new_names[${new_names[(Ie)$new_key]}]="$prev_key"
@@ -1167,29 +1219,25 @@
 	}
 
 	_gt_tree_format_line() {
-		local label="$1" desc="$2"
-		local pre_spacer_len=${#label}
-		local prefix_with_spacer
-		if [ $(( pre_spacer_len + 1 )) -gt $desc_start_col ]; then
-			prefix_with_spacer="${label} "
-		else
-			prefix_with_spacer="${label}$( printf "%$(( desc_start_col - pre_spacer_len ))s" )"
-		fi
-		local full_line="${prefix_with_spacer}${desc}"
-		local full_line_len=${#full_line}
-		local this_line="${full_line:0:${full_width}}"
-		local this_line_len=${#this_line}
-		local this_line_first_char=$(( full_width ))
-		if [ "${this_line_len}" -lt "${full_line_len}" ]; then
-			printf '%s%s%s%s\n' "${prefix_with_spacer}" "${bf}" "${this_line:${desc_start_col}}" "${nf}"
-			while [ $this_line_first_char -lt "${full_line_len}" ] && (( desc_rest_col > 0 )); do
-				printf "%${desc_start_col}s"
-				printf '%s%s%s\n' "${bf}" "${full_line:${this_line_first_char}:${desc_rest_col}}" "${nf}"
-				(( this_line_first_char += desc_rest_col ))
+		local label="$1" desc="$2" c w chunk=''
+		local col=${(m)#label}
+		local pad=$(( desc_start_col - col ))
+		(( pad < 1 )) && pad=1
+		printf '%s%*s%s' "$label" $pad '' "$bf"
+		(( col += pad ))
+		if [ -n "$desc" ] && (( col + ${(m)#desc} > full_width )); then
+			for c in "${(@s::)desc}"; do
+				w=${(m)#c}
+				if (( col + w > full_width )) && { [ -n "$chunk" ] || (( col > desc_start_col )); }; then
+					printf '%s%s\n%*s%s' "$chunk" "$nf" $desc_start_col '' "$bf"
+					chunk='' col=$desc_start_col
+				fi
+				chunk+="$c"
+				(( col += w ))
 			done
-		else
-			printf '%s%s%s%s\n' "${prefix_with_spacer}" "${bf}" "${desc}" "${nf}"
+			desc="$chunk"
 		fi
+		printf '%s%s\n' "$desc" "$nf"
 	}
 
 	_gt_tree_label() {
@@ -1226,7 +1274,7 @@
 			desc_itself="${_GT_F[description]}"
 
 			_gt_tree_label "${child##*/}" "${_GT_F[resource]}" "${_GT_F[literal]}"
-			_gt_tree_format_line "${prefix}${pointer}${_GT_RES}" "$desc_itself"
+			_gt_in_utf8 _gt_tree_format_line "${prefix}${pointer}${_GT_RES}" "$desc_itself"
 
 			_gt_traverse "$child" "${prefix}${child_prefix}"
 			(( idx++ ))
@@ -1250,7 +1298,6 @@
 
 		local full_width=$(( COLUMNS > 0 ? COLUMNS : 80 ))
 		local desc_start_col=$(( full_width / 3 ))
-		local desc_rest_col=$(( full_width - desc_start_col ))
 
 		if [ "$traversal_root" = "$gt_dir" ]; then
 			printf "root\n"
@@ -1258,7 +1305,7 @@
 			local root_label="${traversal_root##*/}"
 			_gt_read_fields "$traversal_root"
 			_gt_tree_label "$root_label" "${_GT_F[resource]}" "${_GT_F[literal]}"
-			_gt_tree_format_line "$_GT_RES" "${_GT_F[description]}"
+			_gt_in_utf8 _gt_tree_format_line "$_GT_RES" "${_GT_F[description]}"
 		fi
 
 		_gt_traverse "$traversal_root" ""
@@ -2221,6 +2268,36 @@
 		done
 	}
 
+	_gt_print_rows() {
+		local res_max=40 w_op=0 w_res=0 w_kp=0 idx r c head tail
+		for (( idx=1; idx<=${#row_ops}; idx++ )); do
+			r="${row_res[$idx]}"
+			if (( ${(m)#r} > res_max )); then
+				head='' tail=''
+				for c in "${(@s::)r}"; do
+					(( ${(m)#head} + ${(m)#c} > (res_max - 1) / 2 )) && break
+					head+="$c"
+				done
+				for c in "${(@Oa)${(@s::)r}}"; do
+					(( ${(m)#tail} + ${(m)#c} > res_max / 2 )) && break
+					tail="$c$tail"
+				done
+				r="$head…$tail"
+			fi
+			row_res[$idx]="$r"
+			(( ${(m)#row_ops[$idx]} > w_op )) && w_op=${(m)#row_ops[$idx]}
+			(( ${(m)#r} > w_res )) && w_res=${(m)#r}
+			(( ${(m)#row_kps[$idx]} > w_kp )) && w_kp=${(m)#row_kps[$idx]}
+		done
+		for (( idx=1; idx<=${#row_ops}; idx++ )); do
+			if [ -n "${row_descs[$idx]}" ]; then
+				print -r -- "${(mr:w_op:)row_ops[$idx]}  ${(mr:w_res:)row_res[$idx]}  ${(mr:w_kp:)row_kps[$idx]}  ${row_descs[$idx]}"
+			else
+				print -r -- "${(mr:w_op:)row_ops[$idx]}  ${(mr:w_res:)row_res[$idx]}  ${row_kps[$idx]}"
+			fi
+		done
+	}
+
 	_gt_open_resources_from_files() {
 		local preview_mode=off
 		if [ "$1" = '-p' ]; then
@@ -2341,7 +2418,7 @@
 		local descriptions keypaths count run_code quoted_resources cmd r idx ocode
 		local pwd_before dir_changes=0
 		local -a order run_codes row_ops row_res row_kps row_descs
-		local res_max=40 w_op=0 w_res=0 w_kp=0 cell kp desc c head tail
+		local cell kp desc
 
 		for ocode in ${(k)_opener_resources}; do
 			[ -z "${_GT_TERMINAL_OPENERS[$ocode]+x}" ] && order+=("$ocode")
@@ -2368,27 +2445,12 @@
 				row_ops+=("$cell")
 				_gt_home_short "${resources[$idx]}"
 				r="$_GT_RES"
-				if (( ${(m)#r} > res_max )); then
-					head='' tail=''
-					for c in "${(@s::)r}"; do
-						(( ${(m)#head} + ${(m)#c} > (res_max - 1) / 2 )) && break
-						head+="$c"
-					done
-					for c in "${(@Oa)${(@s::)r}}"; do
-						(( ${(m)#tail} + ${(m)#c} > res_max / 2 )) && break
-						tail="$c$tail"
-					done
-					r="$head…$tail"
-				fi
 				row_res+=("$r")
 				kp="${keypaths[$idx]}"
 				row_kps+=("$kp")
 				desc="${descriptions[$idx]}"
 				[[ -z "${desc// /}" ]] && desc=''
 				row_descs+=("$desc")
-				(( ${(m)#cell} > w_op )) && w_op=${(m)#cell}
-				(( ${(m)#r} > w_res )) && w_res=${(m)#r}
-				(( ${(m)#row_kps[-1]} > w_kp )) && w_kp=${(m)#row_kps[-1]}
 			done
 		done
 
@@ -2396,13 +2458,7 @@
 		[ "$preview_mode" = on ] && table_fd=1
 		{
 			[ "$preview_mode" = on ] && printf "preview\n"
-			for (( idx=1; idx<=${#row_ops}; idx++ )); do
-				if [ -n "${row_descs[$idx]}" ]; then
-					print -r -- "${(mr:w_op:)row_ops[$idx]}  ${(mr:w_res:)row_res[$idx]}  ${(mr:w_kp:)row_kps[$idx]}  ${row_descs[$idx]}"
-				else
-					print -r -- "${(mr:w_op:)row_ops[$idx]}  ${(mr:w_res:)row_res[$idx]}  ${row_kps[$idx]}"
-				fi
-			done
+			_gt_in_utf8 _gt_print_rows
 		} >&$table_fd
 		[ "$preview_mode" = on ] && return 0
 

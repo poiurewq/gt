@@ -7,11 +7,11 @@ ${bf}NAME${nf}
 ${bf}SYNOPSIS${nf}
      ${bf}${gt_name}${nf} [${bf}-p${nf} | ${bf}-c${nf}] [${bf}-x${nf}] [${bf}--self${nf}] ${uf}keypath${nf} [${bf}.${nf}]
      ${bf}${gt_name}${nf} ${bf}-s${nf} [${bf}-c${nf}] [${bf}-x${nf}] [${bf}--self${nf}]
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-u${nf} ${uf}parent${nf}]
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-a${nf} ${uf}names${nf}]
+        [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-u${nf} ${uf}parent${nf}]
         [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}]
-        [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
-     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}name${nf}] [${bf}-A${nf} ${uf}name${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf}
+     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-A${nf} ${uf}names${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf}
         [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-e${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-u${nf} ${uf}parent${nf}]
         [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
      ${bf}${gt_name}${nf} ${bf}rm${nf} [${bf}-x${nf}] [${bf}-r${nf}] ${uf}keypath${nf}
@@ -120,10 +120,10 @@ ${bf}COMMANDS${nf}
                      ${uf}opens${nf} list says.
 
    ${bf}add${nf}
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-a${nf} ${uf}names${nf}] [${bf}-u${nf}
+             ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
              ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf}
-             ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
              Add a shortcut named ${uf}key${nf} for ${uf}resource${nf}: a file path, directory
              path, or URL.  With no ${uf}resource${nf}, the shortcut is empty, as a
              parent for others.  More go in with ${bf}-i${nf}, and the shortcut opens
@@ -146,6 +146,11 @@ ${bf}COMMANDS${nf}
                      Add another ${uf}resource${nf} after the first, read the same way;
                      give it once for each (as ${bf}${gt_name}${nf} ${bf}edit${nf} ${bf}-i${nf} does).  None can be
                      given twice.
+
+             ${bf}-a${nf}, ${bf}--add-name${nf} ${uf}names${nf}
+                     Give the shortcut other names besides its ${uf}key${nf}, one or a
+                     comma-separated list (${bf}${gt_name}${nf} add hotmail hotmail.com -a
+                     hot,outlook), as ${bf}${gt_name}${nf} ${bf}edit${nf} ${bf}-a${nf} does.
 
              ${bf}-R${nf}, ${bf}--relative${nf}
                      Save ${uf}resource${nf} (each of them) as a path relative to
@@ -204,8 +209,8 @@ ${bf}COMMANDS${nf}
                      Match the keys of ${uf}parent${nf} exactly one level down.
 
    ${bf}edit${nf}
-     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}name${nf}] [${bf}-A${nf} ${uf}name${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf} [${bf}-R${nf} |
-             ${bf}-L${nf}]] [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-e${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
+     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-A${nf} ${uf}names${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf} [${bf}-R${nf}
+             | ${bf}-L${nf}]] [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-e${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
              ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
              Change the shortcut at ${uf}keypath${nf}: give at least one option.  ${bf}-r${nf},
              ${bf}-R${nf}, ${bf}-L${nf}, ${bf}-u${nf}, ${bf}-d${nf}, ${bf}-o${nf} and ${bf}-O${nf} take what they take for ${bf}${gt_name}${nf} ${bf}add${nf}; ''
@@ -222,15 +227,17 @@ ${bf}COMMANDS${nf}
                      ${uf}key${nf} becomes the main key and the old main key another
                      name.
 
-             ${bf}-a${nf}, ${bf}--add-name${nf} ${uf}name${nf}
-                     Give the shortcut another ${uf}name${nf}, which matches it in a
-                     keypath just as its main key does.  The names are kept in
-                     the name of the shortcut's directory (main,other,...), so
-                     they move, change, and go with the shortcut.  No two
+             ${bf}-a${nf}, ${bf}--add-name${nf} ${uf}names${nf}
+                     Give the shortcut other names, one or a comma-separated
+                     list (${bf}${gt_name}${nf} edit hotmail -a hot,outlook); each matches it in
+                     a keypath just as its main key does.  The names are kept
+                     in the name of the shortcut's directory (main,other,...),
+                     so they move, change, and go with the shortcut.  No two
                      shortcuts under the same parent may share a name.
 
-             ${bf}-A${nf}, ${bf}--remove-name${nf} ${uf}name${nf}
-                     Remove the other name ${uf}name${nf}.  The main key can't be
+             ${bf}-A${nf}, ${bf}--remove-name${nf} ${uf}names${nf}
+                     Remove other names, one or a comma-separated list.  Given
+                     with ${bf}-a${nf}, they are removed first.  The main key can't be
                      removed; change it with ${bf}-k${nf}.
 
              ${bf}-r${nf}, ${bf}--resource${nf} ${uf}resource${nf}
@@ -488,11 +495,11 @@ GT_HELP_END
 IFS= read -r -d '' 'GT_SYN_VAR' << GT_HELP_END
      ${bf}${gt_name}${nf} [${bf}-p${nf} | ${bf}-c${nf}] [${bf}-x${nf}] [${bf}--self${nf}] ${uf}keypath${nf} [${bf}.${nf}]
      ${bf}${gt_name}${nf} ${bf}-s${nf} [${bf}-c${nf}] [${bf}-x${nf}] [${bf}--self${nf}]
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-u${nf} ${uf}parent${nf}]
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-a${nf} ${uf}names${nf}]
+        [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-u${nf} ${uf}parent${nf}]
         [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}]
-        [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
-     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}name${nf}] [${bf}-A${nf} ${uf}name${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf}
+     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-A${nf} ${uf}names${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf}
         [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-e${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-u${nf} ${uf}parent${nf}]
         [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
      ${bf}${gt_name}${nf} ${bf}rm${nf} [${bf}-x${nf}] [${bf}-r${nf}] ${uf}keypath${nf}
@@ -555,10 +562,10 @@ IFS= read -r -d '' 'GT_HELP[open]' << GT_HELP_END
                      ${uf}opens${nf} list says.
 GT_HELP_END
 IFS= read -r -d '' 'GT_HELP[add]' << GT_HELP_END
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}key${nf} [${uf}resource${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf} | ${bf}-L${nf}]] [${bf}-a${nf} ${uf}names${nf}] [${bf}-u${nf}
+             ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
+     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
              ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
-     ${bf}${gt_name}${nf} ${bf}add${nf} [${bf}-x${nf}] ${uf}path${nf} [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-R${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf} ${uf}description${nf}] [${bf}-o${nf}
-             ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
              Add a shortcut named ${uf}key${nf} for ${uf}resource${nf}: a file path, directory
              path, or URL.  With no ${uf}resource${nf}, the shortcut is empty, as a
              parent for others.  More go in with ${bf}-i${nf}, and the shortcut opens
@@ -581,6 +588,11 @@ IFS= read -r -d '' 'GT_HELP[add]' << GT_HELP_END
                      Add another ${uf}resource${nf} after the first, read the same way;
                      give it once for each (as ${bf}${gt_name}${nf} ${bf}edit${nf} ${bf}-i${nf} does).  None can be
                      given twice.
+
+             ${bf}-a${nf}, ${bf}--add-name${nf} ${uf}names${nf}
+                     Give the shortcut other names besides its ${uf}key${nf}, one or a
+                     comma-separated list (${bf}${gt_name}${nf} add hotmail hotmail.com -a
+                     hot,outlook), as ${bf}${gt_name}${nf} ${bf}edit${nf} ${bf}-a${nf} does.
 
              ${bf}-R${nf}, ${bf}--relative${nf}
                      Save ${uf}resource${nf} (each of them) as a path relative to
@@ -639,8 +651,8 @@ IFS= read -r -d '' 'GT_HELP[add]' << GT_HELP_END
                      Match the keys of ${uf}parent${nf} exactly one level down.
 GT_HELP_END
 IFS= read -r -d '' 'GT_HELP[edit]' << GT_HELP_END
-     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}name${nf}] [${bf}-A${nf} ${uf}name${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf} [${bf}-R${nf} |
-             ${bf}-L${nf}]] [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-e${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
+     ${bf}${gt_name}${nf} ${bf}edit${nf} [${bf}-x${nf}] ${uf}keypath${nf} [${bf}-k${nf} ${uf}key${nf}] [${bf}-a${nf} ${uf}names${nf}] [${bf}-A${nf} ${uf}names${nf}] [${bf}-r${nf} ${uf}resource${nf} ${uf}...${nf} [${bf}-R${nf}
+             | ${bf}-L${nf}]] [${bf}-i${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-e${nf} ${uf}resource${nf} ${uf}...${nf}] [${bf}-u${nf} ${uf}parent${nf}] [${bf}-d${nf}
              ${uf}description${nf}] [${bf}-o${nf} ${uf}opener${nf}] [${bf}-O${nf} ${uf}opens${nf}]
              Change the shortcut at ${uf}keypath${nf}: give at least one option.  ${bf}-r${nf},
              ${bf}-R${nf}, ${bf}-L${nf}, ${bf}-u${nf}, ${bf}-d${nf}, ${bf}-o${nf} and ${bf}-O${nf} take what they take for ${bf}${gt_name}${nf} ${bf}add${nf}; ''
@@ -657,15 +669,17 @@ IFS= read -r -d '' 'GT_HELP[edit]' << GT_HELP_END
                      ${uf}key${nf} becomes the main key and the old main key another
                      name.
 
-             ${bf}-a${nf}, ${bf}--add-name${nf} ${uf}name${nf}
-                     Give the shortcut another ${uf}name${nf}, which matches it in a
-                     keypath just as its main key does.  The names are kept in
-                     the name of the shortcut's directory (main,other,...), so
-                     they move, change, and go with the shortcut.  No two
+             ${bf}-a${nf}, ${bf}--add-name${nf} ${uf}names${nf}
+                     Give the shortcut other names, one or a comma-separated
+                     list (${bf}${gt_name}${nf} edit hotmail -a hot,outlook); each matches it in
+                     a keypath just as its main key does.  The names are kept
+                     in the name of the shortcut's directory (main,other,...),
+                     so they move, change, and go with the shortcut.  No two
                      shortcuts under the same parent may share a name.
 
-             ${bf}-A${nf}, ${bf}--remove-name${nf} ${uf}name${nf}
-                     Remove the other name ${uf}name${nf}.  The main key can't be
+             ${bf}-A${nf}, ${bf}--remove-name${nf} ${uf}names${nf}
+                     Remove other names, one or a comma-separated list.  Given
+                     with ${bf}-a${nf}, they are removed first.  The main key can't be
                      removed; change it with ${bf}-k${nf}.
 
              ${bf}-r${nf}, ${bf}--resource${nf} ${uf}resource${nf}

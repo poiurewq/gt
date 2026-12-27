@@ -29,6 +29,7 @@
 .Op Fl i Ar resource ...
 .Op Fl R | L
 .Oc
+.Op Fl a Ar names
 .Op Fl u Ar parent
 .Op Fl d Ar description
 .Op Fl o Ar opener
@@ -39,6 +40,7 @@
 .Ar path
 .Op Fl i Ar resource ...
 .Op Fl R
+.Op Fl a Ar names
 .Op Fl u Ar parent
 .Op Fl d Ar description
 .Op Fl o Ar opener
@@ -48,8 +50,8 @@
 .Op Fl x
 .Ar keypath
 .Op Fl k Ar key
-.Op Fl a Ar name
-.Op Fl A Ar name
+.Op Fl a Ar names
+.Op Fl A Ar names
 .Oo Fl r Ar resource ...
 .Op Fl R | L
 .Oc
@@ -299,6 +301,7 @@ list says.
 .Op Fl i Ar resource ...
 .Op Fl R | L
 .Oc
+.Op Fl a Ar names
 .Op Fl u Ar parent
 .Op Fl d Ar description
 .Op Fl o Ar opener
@@ -311,6 +314,7 @@ list says.
 .Ar path
 .Op Fl i Ar resource ...
 .Op Fl R
+.Op Fl a Ar names
 .Op Fl u Ar parent
 .Op Fl d Ar description
 .Op Fl o Ar opener
@@ -360,6 +364,14 @@ after the first, read the same way; give it once for each (as
 .Nm Cm edit Fl i
 does).
 None can be given twice.
+.It Fl a , Fl -add-name Ar names
+Give the shortcut other names besides its
+.Ar key ,
+one or a comma-separated list
+.Pq Nm Li add hotmail hotmail.com -a hot,outlook ,
+as
+.Nm Cm edit Fl a
+does.
 .It Fl R , Fl -relative
 Save
 .Ar resource
@@ -462,8 +474,8 @@ exactly one level down.
 .Op Fl x
 .Ar keypath
 .Op Fl k Ar key
-.Op Fl a Ar name
-.Op Fl A Ar name
+.Op Fl a Ar names
+.Op Fl A Ar names
 .Oo Fl r Ar resource ...
 .Op Fl R | L
 .Oc
@@ -523,16 +535,18 @@ If
 is one of its other names, the two swap:
 .Ar key
 becomes the main key and the old main key another name.
-.It Fl a , Fl -add-name Ar name
-Give the shortcut another
-.Ar name ,
-which matches it in a keypath just as its main key does.
+.It Fl a , Fl -add-name Ar names
+Give the shortcut other names, one or a comma-separated list
+.Pq Nm Li edit hotmail -a hot,outlook ;
+each matches it in a keypath just as its main key does.
 The names are kept in the name of the shortcut's directory
 (main,other,...), so they move, change, and go with the shortcut.
 No two shortcuts under the same parent may share a name.
-.It Fl A , Fl -remove-name Ar name
-Remove the other name
-.Ar name .
+.It Fl A , Fl -remove-name Ar names
+Remove other names, one or a comma-separated list.
+Given with
+.Fl a ,
+they are removed first.
 The main key can't be removed; change it with
 .Fl k .
 .It Fl r , Fl -resource Ar resource

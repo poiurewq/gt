@@ -52,7 +52,7 @@ local -a opts vals
 case "$cmd" in
 	open) opts=( -p --preview -c --copy -x --exact --self -h --help -v --version ) ;;
 	add)
-		vals=( -i --include -u --under -d --description -o --opener -O --opens )
+		vals=( -a --add-name -i --include -u --under -d --description -o --opener -O --opens )
 		opts=( -x --exact -R --relative -L --literal -h --help $vals )
 		;;
 	edit)
@@ -140,7 +140,18 @@ case "$value_of" in
 		return
 		;;
 	-A|--remove-name)
-		_gt_offer names name -- $( "$gt_name" --complete names $x "${operands[@]}" 2>/dev/null )
+		local -a names typed
+		names=( $( "$gt_name" --complete names $x "${operands[@]}" 2>/dev/null ) )
+		if [[ "$PREFIX" == *,* ]]; then
+			typed=( ${(s:,:)PREFIX%,*} )
+			names=( ${names:|typed} )
+			compset -P '*,'
+		fi
+		if (( ${#names} > 1 )); then
+			_gt_offer names name -q -S , -- $names
+		else
+			_gt_offer names name -- $names
+		fi
 		return
 		;;
 	-e|--exclude)
